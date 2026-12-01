@@ -12,6 +12,8 @@ TCP thô.
 | Nguyễn Việt Hòa | 20235936 | Client PySide6: luồng mạng, các màn hình, đếm ngược. Phía server: vật phẩm (`item.c`) và chat                       |
 
 Lý do chia như vậy, thứ tự làm và cách bàn giao: [`docs/PHAN_CONG.md`](docs/PHAN_CONG.md).
+Việc cụ thể, hạn và điều kiện xong đến Checkpoint 2: [`docs/KE_HOACH_CP2.md`](docs/KE_HOACH_CP2.md).
+Bảng chia việc để mỗi người tự log tiến độ: [`docs/KE_HOACH_CP2.xlsx`](docs/KE_HOACH_CP2.xlsx).
 
 ---
 
@@ -58,8 +60,11 @@ Project_OnlineAuction/
 │   ├── DATA_MODEL.md         dữ liệu và lưu trữ
 │   ├── DE_BAI.md             đề bài và tiêu chí chấm
 │   ├── PHAN_CONG.md          phân công, thứ tự làm, bàn giao
+│   ├── KE_HOACH_CP2.md       việc, hạn, bàn giao đến Checkpoint 2
+│   ├── KE_HOACH_CP2.xlsx     bảng chia việc CP2, mỗi người tự log tiến độ
 │   ├── KIEN_THUC_NEN.md      giải thích kiến thức nền
 │   ├── KIEN_TRUC.md          sơ đồ kiến trúc
+│   ├── HUONG_DAN_CODE.md     bản đồ code, mỗi người đọc và tự kiểm tra phần nào
 │   ├── img/                  hình dùng trong tài liệu
 │   ├── checkpoint1/          slide và ghi chú Checkpoint 1
 │   └── Group_05.docx         phiếu đăng ký nhóm
@@ -86,6 +91,7 @@ trước, để hai người không sửa cùng một file một lúc.
 | `server/src/net.c`       | vòng `select()`, accept, recv/send buffer, broadcast   | Huy               |
 | `server/src/proto.c`     | cắt dòng, tách field, escape, ghép message             | Huy               |
 | `server/src/dispatch.c`  | bảng lệnh → hàm xử lý, kiểm tra lỗi chung              | Huy               |
+| `server/src/event.c`     | v1.1: đánh số event, ACK, gửi lại, gửi bù              | Huy               |
 | `server/src/auth.c`      | `REGISTER`, `LOGIN`, `LOGOUT`, `crypt()`               | Huy               |
 | `server/src/storage.c`   | đọc ghi các file trong `data/`                         | Huy               |
 | `server/src/log.c`       | ghi `server.log`                                       | Huy               |
@@ -150,19 +156,37 @@ Tham số thứ nhất là cổng, thứ hai là thư mục dữ liệu (`DATA_M
 
 ### Thử server bằng nc (chưa cần client)
 
+Bật server với cờ `--nc`. Từ v1.1, server đóng kết nối im lặng 30 giây và kết nối
+không gửi `ACK`; `nc` không biết làm hai việc đó nên sẽ bị ngắt. `--nc` tắt cả hai.
+
 ```bash
+./server/build/server 5500 ./data --nc
 nc 127.0.0.1 5500
 ```
 
 Gõ từng dòng rồi Enter, ví dụ `REGISTER|binh|1234`, `LOGIN|binh|1234`,
 `LIST_ROOMS`. Mở nhiều cửa sổ `nc` để giả làm nhiều người cùng đấu giá.
 
+### Test tự động
+
+```bash
+python3 tests/oap_test.py            # mọi lệnh, mọi mã lỗi, gửi lại và gửi bù (~40 giây)
+python3 tests/oap_test.py --slow     # thêm đồng hồ 30 giây (~2 phút)
+python3 tests/oap_test.py --server server/build-asan/server
+```
+
+Script tự bật server trên cổng ngẫu nhiên với thư mục dữ liệu tạm. Sửa code server xong
+thì chạy lại, phải ra "Tất cả đều PASS".
+
 ### Client
 
 ```bash
 cd client
-python -m auction_client --host 127.0.0.1 --port 5500
+.venv\Scripts\python -m auction_client --host 127.0.0.1 --port 5500
 ```
+
+Trên Linux và macOS thì dùng `.venv/bin/python`. Mở nhiều cửa sổ client để giả làm
+nhiều người. Client tự kết nối lại khi mất mạng và vào lại phòng cũ.
 
 Chạy server trong WSL và client trên Windows vẫn nối được qua `127.0.0.1`, vì
 WSL2 tự chuyển tiếp cổng localhost.
