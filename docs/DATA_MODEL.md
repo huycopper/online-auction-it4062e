@@ -1,9 +1,10 @@
 # Mô hình dữ liệu & lưu trữ — Online Auction
 
-Tài liệu đi kèm `PROTOCOL.md` v1.0.1. Quy định dữ liệu server giữ trong RAM, cách
+Tài liệu đi kèm `PROTOCOL.md` v1.1. Quy định dữ liệu server giữ trong RAM, cách
 lưu xuống file, cách băm mật khẩu và format log.
 
-> **Trạng thái: ĐÃ CHỐT v1.0.1** ngày 18/10/2026, nhóm trưởng Đồng Đại Huy chốt.
+> **Trạng thái: ĐÃ CHỐT v1.1** ngày 30/11/2026, nhóm trưởng Đồng Đại Huy chốt. Code tương
+> ứng: `server/include/model.h`.
 > Sửa tài liệu theo đúng quy tắc ở mục 0 của `PROTOCOL.md`: sửa tài liệu trước,
 > tăng phiên bản, ghi vào mục 11, báo nhóm.
 
@@ -56,6 +57,13 @@ D5 vẫn nên **hỏi thầy một câu ở Checkpoint 1** cho chắc.
 
 #define OUT_BUF_LIMIT  (1 << 20) /* 1 MB, xem mục 2 */
 
+/* v1.1: bảo đảm nhận event (PROTOCOL.md mục 8, 11) */
+#define EVENT_RING          64   /* số event gần nhất mỗi phòng giữ lại để gửi lại / gửi bù */
+#define ACK_TIMEOUT         3    /* giây chờ ACK trước khi gửi lại */
+#define MAX_RETRIES         3    /* gửi lại ngần này lần vẫn không ACK thì đóng kết nối */
+#define IDLE_TIMEOUT        30   /* giây im lặng thì đóng kết nối */
+#define CLOSE_FLUSH_TIMEOUT 2    /* giây chờ gửi hết send buffer trước khi đóng */
+
 typedef long long money_t;      /* VND, 64 bit */
 ```
 
@@ -77,6 +85,14 @@ typedef struct {
     int    online_client;           /* RAM: chỉ số trong mảng clients, -1 nếu offline */
 } user_t;
 
+/* v1.1: một event của phòng giữ lại để gửi lại hoặc gửi bù */
+typedef struct {
+    int   seq;                      /* 0 = ô trống */
+    int   item_id;                  /* món mà <seconds_left> nói tới */
+    int   has_secs;                 /* 1: field cuối <seconds_left> được tính lúc gửi */
+    char *line;                     /* dòng đã escape, chưa có <seconds_left> và '\n' */
+} event_t;
+
 typedef struct {
     int           id;               /* bắt đầu từ 1 */
     char          name[MAX_NAME + 1];
@@ -84,6 +100,8 @@ typedef struct {
     room_status_t status;
     time_t        created_at;
     int           active_item;      /* RAM: item_id đang đấu, 0 nếu không có */
+    int           ev_seq;           /* RAM, v1.1: số event mới nhất, 0 khi server khởi động */
+    event_t       ring[EVENT_RING]; /* RAM, v1.1: event số k nằm ở ring[k % EVENT_RING] */
 } room_t;
 
 typedef struct {
@@ -113,6 +131,16 @@ typedef struct {
     size_t  out_len, out_cap;
     char    username[MAX_USERNAME + 1];  /* "" = chưa đăng nhập */
     int     room_id;                /* 0 = không ở phòng nào */
+    /* v1.1 */
+    int     acked_seq;              /* số event lớn nhất client đã ACK */
+    int     retries;                /* số lần đã gửi lại mà chưa có ACK */
+    time_t  retry_at;               /* 0 = không chờ ACK */
+    time_t  last_rx;                /* lần cuối nhận được byte nào đó, để đóng khi im lặng */
+    int     closing;                /* đang đóng: chờ gửi hết send buffer */
+    time_t  close_at;
+    int     kill;                   /* đóng ở cuối vòng lặp hiện tại */
+    char    kill_reason[48];
+    char    result[24];             /* mã kết quả của request đang xử lý, để ghi log */
 } client_t;
 
 /* Toàn bộ trạng thái server */
@@ -121,7 +149,14 @@ extern room_t   rooms[MAX_ROOMS];   extern int n_rooms;
 extern item_t   items[MAX_ITEMS];   extern int n_items;
 extern client_t clients[MAX_CLIENTS];
 extern int next_room_id, next_item_id;
+extern time_t server_epoch;         /* v1.1: lúc server khởi động, gửi trong OK_LOGIN */
 ```
+
+- **v1.1, đóng kết nối không bao giờ làm ngay giữa một vòng lặp.** Hàm nào muốn đóng
+  một client thì đặt `kill = 1`. Cuối mỗi vòng `select()`, server mới dọn phiên và
+  `close()`. Nhờ vậy một broadcast đang chạy không bị một kết nối bị đóng làm hỏng.
+- **v1.1, ring buffer chỉ nằm trong RAM.** Server khởi động lại thì mọi `ev_seq` bắt
+  đầu từ 0 và `server_epoch` đổi, nên client vào lại phòng với `last_seq = 0`.
 
 Ghi chú:
 
@@ -405,6 +440,12 @@ class ItemOnFloor:         # từ EVT_ITEM_START, cập nhật bằng EVT_NEW_BI
 ---
 
 ## 11. Lịch sử thay đổi
+
+### v1.1 — 30/11/2026
+Đi cùng `PROTOCOL.md` v1.1. Mục 1: thêm hằng số `EVENT_RING`, `ACK_TIMEOUT`,
+`MAX_RETRIES`, `IDLE_TIMEOUT`, `CLOSE_FLUSH_TIMEOUT`. Mục 2: thêm `event_t`;
+`room_t` thêm `ev_seq` và `ring`; `client_t` thêm các trường chờ ACK, im lặng và đóng
+kết nối; thêm `server_epoch`. Không đổi format file nào trong `data/`.
 
 ### v1.0.1 — 18/10/2026
 Mục 7: thêm lưu ý `crypt()` dùng vùng nhớ tĩnh và độ dài chuỗi băm, sau khi

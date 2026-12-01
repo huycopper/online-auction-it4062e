@@ -1,10 +1,12 @@
-# OAP — Online Auction Protocol v1.0.1
+# OAP — Online Auction Protocol v1.1
 
 Application-layer protocol for the Online Auction project (Topic 3, IT4062E).
 Built directly on raw TCP sockets. No third-party socket library is used.
 
-> **Trạng thái: ĐÃ CHỐT** ngày 18/10/2026, nhóm trưởng Đồng Đại Huy chốt.
-> Dữ liệu và lưu trữ phía server: xem `DATA_MODEL.md`.
+> **Trạng thái: ĐÃ CHỐT v1.1** ngày 30/11/2026, nhóm trưởng Đồng Đại Huy chốt. Bản chốt
+> trước là v1.0.1 (18/10/2026). v1.1 thêm cơ chế bảo đảm mọi thành viên nhận được event
+> và gửi lại khi mất (mục 8, 11). Các thay đổi xem mục 15.
+> Dữ liệu và lưu trữ phía server: xem `DATA_MODEL.md` (chưa cập nhật theo v1.1).
 > Bản v0.1 nằm trong commit đầu tiên của repo (`git log -- docs/PROTOCOL.md`). Các thay đổi so với v0.1 xem mục 15.
 > Mã `P1`…`P17` trong tài liệu này trỏ tới trang rà soát v0.1.
 
@@ -41,7 +43,7 @@ TCP là dòng byte, không có ranh giới message. Mỗi bên giữ một buffe
 4. Lặp lại bước 2 (một lần recv() có thể chứa 0, 1 hoặc nhiều dòng)
 5. Không thấy -> giữ nguyên buffer, chờ recv() lần sau
 6. Buffer đầy (4096 byte) mà vẫn chưa thấy LF
-   -> gửi ERR|E_SYNTAX|Message too long rồi đóng kết nối
+   -> gửi ERR|E_SYNTAX|Message too long rồi đóng kết nối (đóng sau khi gửi hết, mục 11)
 ```
 
 `send()` cũng có thể gửi thiếu byte. Client (Python) dùng `sendall()`. Server
@@ -74,15 +76,20 @@ mới nối bằng `|`. Bên nhận tách theo `|` rồi mới bỏ escape từn
 | **Request** | C → S | Mỗi request nhận đúng 1 response |
 | **Response** | S → C | `OK_*` hoặc `ERR` |
 | **Event** | S → C | Server chủ động đẩy, luôn bắt đầu bằng `EVT_` |
+| **Xác nhận** (v1.1) | C → S | `ACK\|<room_id>\|<ev_seq>`. **Không có response.** Xem mục 8 |
 
 **Quan trọng:** client phải luôn sẵn sàng nhận event bất cứ lúc nào, kể cả khi
 đang chờ response. Vì vậy client bắt buộc có một luồng đọc riêng.
+
+Từ v1.1, cả luồng đọc (gửi `ACK`) và luồng giao diện (gửi request) đều ghi vào
+socket. Client dùng một khóa chung khi gửi để hai dòng không chen vào nhau.
 
 ### Thứ tự (P6)
 
 1. Server xử lý request của mỗi kết nối **lần lượt theo thứ tự nhận**.
 2. Client chỉ gửi request tiếp theo **sau khi đã nhận xong response** của
-   request trước. Nhờ vậy response luôn khớp với request đang chờ.
+   request trước. Nhờ vậy response luôn khớp với request đang chờ. `ACK` không
+   phải request: gửi được bất cứ lúc nào, kể cả khi đang chờ response.
 3. Response luôn được gửi **trước** các event do chính request đó gây ra.
    Ví dụ: `OK_BID` trước `EVT_NEW_BID`, `OK_JOINED` trước `EVT_ITEM_START`.
 4. Response nhiều dòng luôn liền một khối, **không có event chen giữa**:
@@ -135,6 +142,9 @@ E_UNKNOWN_CMD → E_SYNTAX → E_AUTH → E_INVALID → các lỗi riêng của 
 
 Lỗi riêng của từng lệnh được kiểm tra theo **đúng thứ tự liệt kê** ở mục của lệnh đó.
 
+`ACK` không đi qua thứ tự này vì không bao giờ được trả lời. `ACK` sai thì server bỏ
+qua và ghi `[WARN]` vào log (mục 8).
+
 ---
 
 ## 3. Giới hạn giá trị (P7)
@@ -153,6 +163,7 @@ bỏ escape.
 | `buynow_price` | `0` (không cho mua ngay), hoặc từ `start_price + 10000` tới 10¹² |
 | `amount` của BID | 1 … 10¹² |
 | `duration_sec` | 60–3600 giây |
+| `last_seq` của `JOIN_ROOM` (v1.1) | 0 … 2 147 483 647 |
 
 Giá dùng kiểu `long long` (64 bit) trong C. `int` chỉ chứa được tới khoảng 2,1 tỷ.
 
@@ -168,7 +179,7 @@ S → C : OK_REGISTER
       | ERR|E_ALREADY_LOGGED|Log out first
 
 C → S : LOGIN|<username>|<password>
-S → C : OK_LOGIN|<username>
+S → C : OK_LOGIN|<username>|<epoch>
       | ERR|E_CREDENTIAL|Invalid username or password
       | ERR|E_ALREADY_LOGGED|This connection is already logged in
 
@@ -177,12 +188,15 @@ S → C : OK_LOGOUT
 ```
 
 - `REGISTER` không tự đăng nhập. Client gửi `LOGIN` sau đó.
-- Mọi request khác `REGISTER` / `LOGIN` khi chưa đăng nhập → `ERR|E_AUTH`.
+- Mọi request khác `REGISTER` / `LOGIN` / `PING` khi chưa đăng nhập → `ERR|E_AUTH`.
+- **`<epoch>` (v1.1)** là Unix timestamp lúc server khởi động, đổi mỗi lần server
+  khởi động lại. Số thứ tự event (`ev_seq`, mục 8) chỉ nằm trong RAM, nên client
+  dùng `<epoch>` để biết số event cuối mình đã nhận còn dùng được không (mục 5).
 - **Đăng nhập ở nơi khác (P10):** nếu tài khoản đang online trên một kết nối
   khác, lần `LOGIN` mới **thắng**. Server gửi `EVT_KICKED|logged in elsewhere`
-  cho kết nối cũ, cho kết nối cũ rời phòng (như `LOGOUT`), đóng kết nối cũ, rồi
-  trả `OK_LOGIN` cho kết nối mới. Cách này cũng giải phóng các phiên "ma" của
-  client bị treo hoặc mất mạng.
+  cho kết nối cũ, cho kết nối cũ rời phòng (như `LOGOUT`), đóng kết nối cũ sau khi
+  đã gửi hết `EVT_KICKED` (mục 11), rồi trả `OK_LOGIN` cho kết nối mới. Cách này
+  cũng giải phóng các phiên "ma" của client bị treo hoặc mất mạng.
 - **`LOGOUT` khi đang ở trong phòng (P10):** server tự làm `LEAVE_ROOM` trước
   (gửi `EVT_USER_LEFT` cho phòng). Các lượt giá đã trả vẫn có hiệu lực. Kết nối
   TCP vẫn giữ, client có thể `LOGIN` lại.
@@ -225,8 +239,8 @@ S → C : OK_ROOM_CREATED|<room_id>
       | ERR|E_IN_ROOM|Leave your current room first
       | ERR|E_INVALID|...
 
-C → S : JOIN_ROOM|<room_id>
-S → C : OK_JOINED|<room_id>|<name>|<owner>|<status>|<member_count>
+C → S : JOIN_ROOM|<room_id>|<last_seq>
+S → C : OK_JOINED|<room_id>|<name>|<owner>|<status>|<member_count>|<ev_seq>|<replay>
       | ERR|E_NOT_FOUND|Room not found
       | ERR|E_IN_ROOM|Leave your current room first
       | ERR|E_ROOM_STATE|Room has finished
@@ -239,12 +253,34 @@ S → C : OK_LEFT
 - **Mỗi client chỉ ở một phòng** tại một thời điểm. Đang ở phòng nào (kể cả
   chính phòng đó) mà gửi `JOIN_ROOM` → `E_IN_ROOM`.
 - **Người tạo phòng tự vào phòng (P9).** Sau `OK_ROOM_CREATED`, người tạo đã ở
-  trong phòng, không cần gửi `JOIN_ROOM`.
-- Sau `OK_JOINED`:
-  - nếu phòng đang `RUNNING`, server gửi riêng cho người vừa vào một
-    `EVT_ITEM_START` mang **trạng thái hiện tại** của món đang đấu (P2);
-  - server gửi `EVT_USER_JOINED` cho **các thành viên khác** trong phòng.
-- Sau `OK_LEFT`, server gửi `EVT_USER_LEFT` cho các thành viên còn lại.
+  trong phòng, không cần gửi `JOIN_ROOM`. Phòng mới có `ev_seq = 0`, người tạo bắt
+  đầu với `last_seq = 0`.
+
+### Vào phòng và nhận bù event (v1.1)
+
+`<last_seq>` là số event cuối của phòng này mà client đã nhận, trong **cùng một lần
+chạy server** (cùng `<epoch>` của `OK_LOGIN`, mục 4). Vào phòng lần đầu, server đã
+khởi động lại, hoặc client không chắc thì gửi `0`.
+
+Server so `<last_seq>` với bộ đếm `ev_seq` hiện tại của phòng (mục 8):
+
+| Điều kiện | `<replay>` | Sau `OK_JOINED`, server gửi riêng cho người vừa vào |
+|---|---|---|
+| `0 < last_seq ≤ ev_seq`, và event `last_seq + 1` còn trong ring buffer (hoặc `last_seq = ev_seq`, không thiếu gì) | `1` | Gửi bù các event `last_seq + 1` … `ev_seq`, đúng thứ tự, mỗi dòng giữ nguyên số của nó |
+| Các trường hợp còn lại | `0` | Nếu phòng `RUNNING`: một `EVT_ITEM_START` với `ev_seq = 0` mang **trạng thái hiện tại** của món đang đấu (P2) |
+
+- `<ev_seq>` trong `OK_JOINED` là số event mới nhất của phòng **trước khi** có event
+  vào phòng của chính người này. Khi `<replay> = 0`, client đặt `last_seq = <ev_seq>`.
+- Khi `<replay> = 0` mà client đã từng ở phòng này (`<last_seq>` gửi lên lớn hơn 0),
+  client gọi `ROOM_RESULT|<room_id>` (mục 9) để biết kết quả các món đã xong lúc
+  mình vắng mặt.
+- Sau phần gửi bù hoặc ảnh chụp, server tạo `EVT_USER_JOINED` cho **cả phòng, kể cả
+  người vừa vào**. Thứ tự: `OK_JOINED` → event gửi bù hoặc ảnh chụp → `EVT_USER_JOINED`.
+
+### Rời phòng
+
+- Sau `OK_LEFT`, server gửi `EVT_USER_LEFT` cho các thành viên còn lại. Client bỏ
+  `last_seq` của phòng vừa rời; server bỏ trạng thái chờ `ACK` của kết nối đó.
 - **Chủ phòng rời phòng hoặc mất kết nối khi phòng còn `WAITING` (P9):** phòng
   vẫn còn. Chủ phòng vào lại được và vẫn quản lý được.
 - **Phòng chuyển `FINISHED`:** thành viên vẫn ở trong phòng cho tới khi gửi
@@ -388,35 +424,119 @@ Còn vật phẩm PENDING → EVT_ITEM_START cho món kế tiếp, ngay lập t�
 Hết hàng đợi         → EVT_AUCTION_END, phòng chuyển FINISHED
 ```
 
+Mọi thay đổi ở trên đều theo luật **chốt trước, báo sau** (mục 8): server cập nhật
+RAM và ghi file xong rồi mới gửi event.
+
 ---
 
 ## 8. Danh sách event (S → C)
 
 ```
-EVT_ITEM_START|<room_id>|<item_id>|<name>|<desc>|<start_price>|<buynow_price>|<current_price>|<leader>|<seconds_left>
-EVT_NEW_BID|<room_id>|<item_id>|<price>|<bidder>|<seconds_left>
-EVT_TIME_WARNING|<room_id>|<item_id>|<seconds_left>
-EVT_TIME_EXTENDED|<room_id>|<item_id>|<seconds_left>
-EVT_ITEM_SOLD|<room_id>|<item_id>|<price>|<winner>|<reason>
-EVT_ITEM_UNSOLD|<room_id>|<item_id>
-EVT_AUCTION_END|<room_id>
-EVT_USER_JOINED|<room_id>|<username>|<member_count>
-EVT_USER_LEFT|<room_id>|<username>|<member_count>
+EVT_ITEM_START|<ev_seq>|<room_id>|<item_id>|<name>|<desc>|<start_price>|<buynow_price>|<current_price>|<leader>|<seconds_left>
+EVT_NEW_BID|<ev_seq>|<room_id>|<item_id>|<price>|<bidder>|<seconds_left>
+EVT_TIME_WARNING|<ev_seq>|<room_id>|<item_id>|<seconds_left>
+EVT_TIME_EXTENDED|<ev_seq>|<room_id>|<item_id>|<seconds_left>
+EVT_ITEM_SOLD|<ev_seq>|<room_id>|<item_id>|<price>|<winner>|<reason>
+EVT_ITEM_UNSOLD|<ev_seq>|<room_id>|<item_id>
+EVT_AUCTION_END|<ev_seq>|<room_id>
+EVT_USER_JOINED|<ev_seq>|<room_id>|<username>|<member_count>
+EVT_USER_LEFT|<ev_seq>|<room_id>|<username>|<member_count>
 EVT_KICKED|<reason>
 ```
 
 | Event | Gửi cho |
 |---|---|
-| `EVT_ITEM_START` | Cả phòng khi món lên sàn. Riêng người vừa vào khi vào phòng đang `RUNNING` |
+| `EVT_ITEM_START` | Cả phòng khi món lên sàn. Ảnh chụp có `ev_seq = 0` gửi riêng người vừa vào (mục 5) |
 | `EVT_NEW_BID`, `EVT_TIME_WARNING`, `EVT_TIME_EXTENDED` | Cả phòng, kể cả người vừa trả giá |
 | `EVT_ITEM_SOLD`, `EVT_ITEM_UNSOLD`, `EVT_AUCTION_END` | Cả phòng |
-| `EVT_USER_JOINED`, `EVT_USER_LEFT` | Các thành viên khác, không gửi cho chính người vào / rời |
-| `EVT_KICKED` | Một kết nối. Server đóng kết nối ngay sau đó |
+| `EVT_USER_JOINED` | Cả phòng, **kể cả người vừa vào** (đổi ở v1.1) |
+| `EVT_USER_LEFT` | Các thành viên còn lại. Người rời đã ra khỏi phòng nên không nhận |
+| `EVT_KICKED` | Một kết nối, không đánh số. Server đóng kết nối sau khi gửi hết (mục 11) |
 
 - Khi món mới lên sàn: `current_price = start_price`, `leader = -`,
   `seconds_left = duration_sec`.
 - `<reason>` của `EVT_ITEM_SOLD`: `AUCTION` | `BUYNOW`.
 - `<reason>` của `EVT_KICKED`: `logged in elsewhere` | `server shutdown`.
+
+### Đánh số, xác nhận và gửi lại (v1.1)
+
+Mục tiêu: **mọi thành viên của phòng đều nhận được mọi event của phòng**, và server
+**phát hiện được ai chưa nhận để gửi lại**.
+
+TCP chưa đủ cho việc này. `send()` thành công chỉ có nghĩa là dữ liệu đã vào buffer
+phía server. Khi kết nối chết, server không biết dòng nào đã tới client, dòng nào
+chưa. Chỉ chính client mới xác nhận được.
+
+**Số thứ tự**
+
+- *Event của phòng* là mọi event ở bảng trên trừ `EVT_KICKED`. Chúng mang `<ev_seq>`
+  ở field thứ nhất.
+- Mỗi phòng có một bộ đếm `ev_seq`, bằng 0 khi server khởi động và chỉ nằm trong RAM.
+  Mỗi event của phòng lấy số `ev_seq + 1`. Số chỉ tăng, không dùng lại.
+- Event của phòng gửi cho **mọi thành viên của phòng tại lúc event được tạo**, kể cả
+  người gây ra nó. Nhờ vậy dãy số mỗi thành viên nhận được luôn liền mạch.
+- Server giữ ít nhất `EVENT_RING = 64` event gần nhất của mỗi phòng để gửi lại.
+- `ev_seq = 0` chỉ dùng cho ảnh chụp trạng thái khi vào phòng (mục 5): không thuộc
+  dãy số, không `ACK`.
+
+**Client xác nhận**
+
+```
+C → S : ACK|<room_id>|<ev_seq>          (không có response)
+```
+
+- `ACK` cộng dồn: "đã nhận và xử lý xong mọi event của phòng tới số này".
+- Client gửi `ACK` sau khi xử lý event. Nhận nhiều event liền nhau thì có thể chỉ
+  `ACK` số lớn nhất.
+- Client nhớ `last_seq` của phòng đang ở. Khi nhận event có số `n`:
+
+| Trường hợp | Client làm |
+|---|---|
+| `n = 0` | Ảnh chụp: áp dụng, không đổi `last_seq`, không `ACK` |
+| `n = last_seq + 1` | Áp dụng, `last_seq = n`, rồi `ACK` |
+| `n ≤ last_seq` | Bản trùng do server gửi lại: bỏ qua, gửi lại `ACK\|<room_id>\|<last_seq>` |
+| `n > last_seq + 1` | Hụt số: không áp dụng, gửi `ACK\|<room_id>\|<last_seq>`. Server sẽ gửi lại từ `last_seq + 1` |
+
+- `ACK` sai (chưa đăng nhập, không ở phòng đó, số lớn hơn `ev_seq` của phòng, sai cú
+  pháp): server bỏ qua và ghi `[WARN]` vào log, không trả lời gì.
+
+**Server phát hiện và gửi lại**
+
+Với mỗi client đang ở trong phòng, server nhớ `acked_seq`, `retries` và `retry_at`.
+
+```
+ACK_TIMEOUT = 3 giây
+MAX_RETRIES = 3
+
+Khi gửi event mới cho client mà trước đó client đã ACK đủ:
+    retry_at = now + ACK_TIMEOUT, retries = 0
+
+Khi nhận ACK|room|n hợp lệ, với acked_seq < n <= ev_seq của phòng:
+    acked_seq = n, retries = 0
+    acked_seq = ev_seq  → không chờ gì nữa
+    ngược lại           → retry_at = now + ACK_TIMEOUT
+
+Khi now >= retry_at:
+    retries = MAX_RETRIES                  → đóng kết nối (như mất kết nối, mục 11)
+    event acked_seq + 1 đã ra khỏi ring    → đóng kết nối; vào lại sẽ nhận ảnh chụp
+    ngược lại → gửi lại các event acked_seq + 1 … ev_seq
+                retries = retries + 1, retry_at = now + ACK_TIMEOUT
+```
+
+- Client không trả lời gì thì bị đóng kết nối sau khoảng **12 giây**: gửi lại 3 lần,
+  mỗi lần chờ 3 giây.
+- Khi gửi lại hoặc gửi bù, **`<seconds_left>` được tính lại** theo đồng hồ lúc gửi:
+  món còn `ACTIVE` thì là số giây còn lại thật, món đã đóng thì là `0`. Các field
+  khác giữ nguyên như lần gửi đầu.
+- Timeout của `select()` là mốc gần nhất trong ba loại: deadline của các món đang
+  đấu, `retry_at` của các client, và mốc im lặng 30 giây (mục 11).
+
+**Chốt trước, báo sau**
+
+Khi dữ liệu thay đổi (lượt giá hợp lệ, món bán, món không bán được, phòng kết thúc),
+server cập nhật RAM và ghi file (`DATA_MODEL.md` mục 5) **xong rồi mới** tạo event và
+đưa vào send buffer. Server có sập giữa lúc đang gửi cho cả phòng thì khi khởi động
+lại vẫn đọc đúng kết quả đã báo cho một phần phòng.
 
 ---
 
@@ -457,7 +577,10 @@ S → C : OK_ROOM_RESULT|<count>
 
 ---
 
-## 10. Nâng cao (sẽ chốt ở v1.1, sau khi phần lõi chạy ổn)
+## 10. Nâng cao (sẽ chốt ở v1.2, sau khi phần lõi chạy ổn)
+
+v1.1 dùng cho cơ chế bảo đảm nhận event (mục 8, 11), nên chat và auto-bid dời sang v1.2.
+`EVT_CHAT` là event của phòng nên sẽ mang `<ev_seq>` như các event khác ở mục 8.
 
 ```
 C → S : CHAT|<text>                      → EVT_CHAT|<room_id>|<user>|<text>
@@ -468,7 +591,7 @@ S → C : EVT_OUTBID|<room_id>|<item_id>|<price>|<new_leader>   (gửi riêng)
 
 Auto-bid: khi người khác trả giá, server tự trả hộ `current + 10000` cho tới khi
 chạm trần `max_amount`. Xử lý ngay trong lượt bid đó, tuần tự. Luật chi tiết (hai
-người cùng bật auto-bid, tương tác với gia hạn 30 giây) chốt ở v1.1.
+người cùng bật auto-bid, tương tác với gia hạn 30 giây) chốt ở v1.2.
 
 ---
 
@@ -479,55 +602,154 @@ người cùng bật auto-bid, tương tác với gia hạn 30 giây) chốt ở
   mất kết nối vẫn có thể thắng và thấy kết quả trong `HISTORY`.
 - **Chủ phòng mất kết nối khi phòng đang `RUNNING`:** phiên **vẫn tiếp tục**,
   server tự chạy hết hàng đợi.
-- **Server đóng:** gửi `EVT_KICKED|server shutdown` cho tất cả rồi `close()`.
+- **Server đóng:** gửi `EVT_KICKED|server shutdown` cho tất cả rồi đóng kết nối theo
+  luật "đóng sau khi gửi hết" ở dưới.
 - **Server khởi động lại (P17):** phòng nào đang `RUNNING` chuyển thành
   `FINISHED`, và mọi món `ACTIVE` hoặc `PENDING` của phòng đó chuyển thành
-  `UNSOLD`. Server ghi việc này vào log. Chi tiết ở `DATA_MODEL.md` mục 6.
+  `UNSOLD`. Server ghi việc này vào log. Chi tiết ở `DATA_MODEL.md` mục 6. Mọi bộ đếm
+  `ev_seq` bắt đầu lại từ 0 và `<epoch>` đổi, nên client phải vào lại phòng với
+  `last_seq = 0`.
+
+### Heartbeat (v1.1)
+
+```
+C → S : PING
+S → C : OK_PONG
+
+PING_INTERVAL = 10 giây
+IDLE_TIMEOUT  = 30 giây
+```
+
+- `PING` là request bình thường (theo luật P6), dùng được cả khi chưa đăng nhập.
+- Client gửi `PING` khi đã 10 giây chưa gửi gì lên server. Không nhận được `OK_PONG`
+  trong 10 giây thì client coi kết nối đã chết, đóng nó và kết nối lại.
+- Server không nhận được byte nào từ một kết nối trong 30 giây thì đóng kết nối đó.
+
+### Server phát hiện client đã chết (v1.1)
+
+Server coi một client là mất kết nối khi gặp một trong bốn dấu hiệu:
+
+1. `recv()` trả `0` (client đóng) hoặc báo lỗi.
+2. `send()` báo lỗi, ví dụ `EPIPE` hoặc `ECONNRESET`.
+3. Gửi lại `MAX_RETRIES` lần mà vẫn không có `ACK` (mục 8).
+4. Im lặng quá `IDLE_TIMEOUT`.
+
+Cả bốn đều xử lý như "Client mất kết nối" ở trên: rời phòng, `EVT_USER_LEFT` cho phần
+còn lại của phòng, gỡ phiên, đóng socket. Ring buffer của phòng vẫn giữ nguyên để client
+quay lại còn được gửi bù.
+
+### Client quay lại sau khi mất kết nối (v1.1)
+
+1. `connect()` lại và `LOGIN`.
+2. `<epoch>` trong `OK_LOGIN` trùng với lần trước thì gửi `JOIN_ROOM|<room_id>|<last_seq>`.
+   Khác (server đã khởi động lại) thì gửi `JOIN_ROOM|<room_id>|0`.
+3. Nhận event gửi bù hoặc ảnh chụp theo mục 5. Nếu `<replay> = 0`, gọi `ROOM_RESULT`.
+
+Nếu đang chờ response của `BID` hoặc `BUY_NOW` thì kết nối đứt, client **không** gửi lại
+ngay. Client đọc trạng thái sau khi vào lại phòng để biết lượt đó đã được nhận chưa.
+Gửi lại cũng an toàn: lượt trước đã được nhận thì server trả `E_SELF_BID`,
+`E_BID_TOO_LOW` hoặc `E_ITEM_CLOSED`, không bao giờ tính hai lần.
+
+Người không quay lại phiên đó nữa vẫn thấy kết quả ở lần đăng nhập sau qua `HISTORY`
+và `ROOM_RESULT`, vì kết quả đã được ghi file trước khi báo (mục 8).
+
+### Đóng kết nối sau khi gửi hết (v1.1)
+
+Khi server chủ động đóng một kết nối có kèm thông báo (`EVT_KICKED`, dòng quá dài), server
+đánh dấu kết nối đó là "đang đóng", không đọc thêm dữ liệu từ nó, và chỉ `close()` khi
+send buffer đã gửi hết hoặc sau `CLOSE_FLUSH_TIMEOUT = 2` giây.
 
 ---
 
-## 12. Ví dụ một phiên hoàn chỉnh
+## 12. Ví dụ
 
-Góc nhìn của client Bình. An là chủ phòng, Chi và Dũng là người tham gia khác.
+### 12.1 Một phiên hoàn chỉnh
+
+Góc nhìn của client Bình. An là chủ phòng, Chi và Dũng là người tham gia khác. Trước
+khi Bình vào, phòng đã có một event (Chi vào phòng, số 1).
 
 ```
 C → S   LOGIN|binh|1234
-S → C   OK_LOGIN|binh
+S → C   OK_LOGIN|binh|1795996800
 C → S   LIST_ROOMS
 S → C   OK_ROOMS|1
 S → C   ROOM|1|Do co Ha Noi|an|WAITING|2|2
 S → C   END_ROOMS
-C → S   JOIN_ROOM|1
-S → C   OK_JOINED|1|Do co Ha Noi|an|WAITING|3
+C → S   JOIN_ROOM|1|0                        (lần đầu vào phòng này)
+S → C   OK_JOINED|1|Do co Ha Noi|an|WAITING|3|1|0
+S → C   EVT_USER_JOINED|2|1|binh|3           (Bình cũng nhận event của chính mình)
+C → S   ACK|1|2
 
         ... An gửi START_AUCTION|1 ...
 
-S → C   EVT_ITEM_START|1|1|Binh gom|Gom Bat Trang|500000|3000000|500000|-|120
+S → C   EVT_ITEM_START|3|1|1|Binh gom|Gom Bat Trang|500000|3000000|500000|-|120
+C → S   ACK|1|3
 C → S   BID|1|505000
 S → C   ERR|E_BID_TOO_LOW|Minimum bid is 510000
 C → S   BID|1|510000
 S → C   OK_BID|1|510000
-S → C   EVT_NEW_BID|1|1|510000|binh|95
+S → C   EVT_NEW_BID|4|1|1|510000|binh|95
+C → S   ACK|1|4
 
         ... Chi trả 550000 ...
 
-S → C   EVT_NEW_BID|1|1|550000|chi|62
-S → C   EVT_TIME_WARNING|1|1|30
+S → C   EVT_NEW_BID|5|1|1|550000|chi|62
+C → S   ACK|1|5
+S → C   EVT_TIME_WARNING|6|1|1|30
+C → S   ACK|1|6
 C → S   BID|1|850000                         (lúc còn 12 giây)
 S → C   OK_BID|1|850000
-S → C   EVT_NEW_BID|1|1|850000|binh|30
-S → C   EVT_TIME_EXTENDED|1|1|30
+S → C   EVT_NEW_BID|7|1|1|850000|binh|30
+S → C   EVT_TIME_EXTENDED|8|1|1|30
+C → S   ACK|1|8                              (ACK cộng dồn cho cả 7 và 8)
 
-        ... 30 giây không ai trả thêm ...
+        ... không ai trả thêm; Bình đã 10 giây chưa gửi gì ...
 
-S → C   EVT_ITEM_SOLD|1|1|850000|binh|AUCTION
-S → C   EVT_ITEM_START|1|2|Dong ho cu|Dong ho co|200000|1000000|200000|-|120
+C → S   PING
+S → C   OK_PONG
 
-        ... Dũng gửi BUY_NOW|2 ...
+        ... hết 30 giây ...
 
-S → C   EVT_ITEM_SOLD|1|2|1000000|dung|BUYNOW
-S → C   EVT_AUCTION_END|1
+S → C   EVT_ITEM_SOLD|9|1|1|850000|binh|AUCTION
+S → C   EVT_ITEM_START|10|1|2|Dong ho cu|Dong ho co|200000|1000000|200000|-|120
+C → S   ACK|1|10
+
+        ... Dũng vào phòng rồi gửi BUY_NOW|2 ...
+
+S → C   EVT_USER_JOINED|11|1|dung|4
+S → C   EVT_ITEM_SOLD|12|1|2|1000000|dung|BUYNOW
+S → C   EVT_AUCTION_END|13|1
+C → S   ACK|1|13
 ```
+
+### 12.2 Mất mạng và được gửi bù (v1.1)
+
+Góc nhìn của client Chi, ở một phiên khác của phòng 1. Bình vừa trả 850000 lúc còn
+12 giây. Sơ đồ của ví dụ này có trong trang "Luồng giao thức OAP" của nhóm, mục 5.
+
+```
+S → C   EVT_NEW_BID|41|1|1|850000|binh|30
+C → S   ACK|1|41
+
+        ... Wi-Fi của Chi rớt. Server gửi EVT_TIME_EXTENDED|42|1|1|30, gói không tới ...
+        ... Không có ACK 42: server gửi lại ở giây 3, 6, 9, vẫn không có ACK ...
+        ... Giây 12: server đóng kết nối của Chi, An và Bình nhận EVT_USER_LEFT|43|1|chi|2 ...
+        ... Món 1 bán cho Bình (số 44), món 2 lên sàn (số 45). Chi không nhận được gì ...
+        ... Chi có mạng lại, connect() mới ...
+
+C → S   LOGIN|chi|5678
+S → C   OK_LOGIN|chi|1795996800              (epoch như cũ: server chưa khởi động lại)
+C → S   JOIN_ROOM|1|41
+S → C   OK_JOINED|1|Do co Ha Noi|an|RUNNING|3|45|1
+S → C   EVT_TIME_EXTENDED|42|1|1|0           (gửi bù; món 1 đã đóng nên seconds_left = 0)
+S → C   EVT_USER_LEFT|43|1|chi|2
+S → C   EVT_ITEM_SOLD|44|1|1|850000|binh|AUCTION
+S → C   EVT_ITEM_START|45|1|2|Dong ho cu|Dong ho co|200000|1000000|200000|-|97
+S → C   EVT_USER_JOINED|46|1|chi|3
+C → S   ACK|1|46                             (cả phòng đã nhận đủ tới 46)
+```
+
+Dòng số 45 có `seconds_left = 97` vì server tính lại theo đồng hồ lúc gửi bù.
 
 ---
 
@@ -549,7 +771,7 @@ S → C   EVT_AUCTION_END|1
 | Mua ngay | 1 | `BUY_NOW` |
 | Ghi log | 1 | `server.log` |
 | Cảnh báo 30s + gia hạn | 2 | `EVT_TIME_WARNING` `EVT_TIME_EXTENDED` |
-| Nâng cao | 2-10 | mục 9, 10 |
+| Nâng cao | 2-10 | mục 9, 10; bảo đảm nhận event (`ACK`, gửi lại, gửi bù) ở mục 8, 11 |
 | GUI | 3 | client |
 
 ---
@@ -560,11 +782,39 @@ S → C   EVT_AUCTION_END|1
 |---|---|---|
 | P14 | Đề bài yêu cầu "search by time slot". Phương án A: thêm giờ bắt đầu dự kiến cho phòng (`CREATE_ROOM|name|start_at`) và tìm theo khoảng giờ. Phương án B: tìm theo khoảng thời gian món đã được đấu (`ended_at`). | Hỏi thầy ở Checkpoint 1 |
 | P16 | Đã chọn `crypt()` có sẵn của hệ thống (`DATA_MODEL.md` mục 7). Cần thầy xác nhận được phép dùng | Hỏi thầy ở Checkpoint 1 |
-| — | Luật chi tiết của chat và auto-bid | v1.1 |
+| — | Luật chi tiết của chat và auto-bid | v1.2 |
+| — | `EVT_OUTBID` chỉ gửi riêng một người nên không vào được dãy `ev_seq` của phòng. Phương án A: không đánh số, không `ACK`. Phương án B: bỏ event này, client tự suy ra từ `EVT_NEW_BID` | v1.2 |
+| — | Các hằng số `ACK_TIMEOUT` 3 s, `MAX_RETRIES` 3, `PING_INTERVAL` 10 s, `IDLE_TIMEOUT` 30 s, `EVENT_RING` 64, `CLOSE_FLUSH_TIMEOUT` 2 s là giá trị đề xuất | Chỉnh sau khi chạy thử |
+| — | Cơ chế ở mục 8 và 11 đã đủ yêu cầu "mọi người phải nhận được, phát hiện được ai chưa nhận và gửi lại" của thầy chưa | Hỏi thầy ở Checkpoint 2 |
 
 ---
 
 ## 15. Lịch sử thay đổi
+
+### v1.1 — 30/11/2026
+
+Theo yêu cầu của thầy: mọi người trong phòng phải nhận được event, và phải có cơ chế
+phát hiện ai chưa nhận để gửi lại.
+
+- Mục 2: thêm loại message thứ tư, `ACK`, không có response và không phải chờ lượt.
+  Client dùng một khóa chung khi gửi.
+- Mục 3: thêm giới hạn của `last_seq`.
+- Mục 4: `OK_LOGIN` thêm `<epoch>`. `PING` dùng được khi chưa đăng nhập. Kết nối cũ
+  bị đá chỉ đóng sau khi đã gửi hết `EVT_KICKED`.
+- Mục 5: `JOIN_ROOM` thêm `<last_seq>`. `OK_JOINED` thêm `<ev_seq>` và `<replay>`. Vào
+  lại phòng thì được gửi bù, hoặc nhận ảnh chụp có `ev_seq = 0`. `EVT_USER_JOINED` gửi
+  cả cho người vừa vào.
+- Mục 7: thay đổi dữ liệu theo luật chốt trước, báo sau.
+- Mục 8: mọi event của phòng thêm `<ev_seq>` ở field đầu. Thêm luật đánh số theo phòng,
+  `ACK` cộng dồn, gửi lại sau 3 giây tối đa 3 lần, ring buffer 64 event, tính lại
+  `seconds_left` khi gửi lại, chốt trước báo sau.
+- Mục 10: chat và auto-bid dời sang v1.2.
+- Mục 11: thêm `PING` / `OK_PONG`, đóng kết nối im lặng 30 giây, bốn dấu hiệu client
+  đã chết, cách client quay lại phòng, đóng kết nối sau khi gửi hết.
+- Mục 12: ví dụ 12.1 có số thứ tự và `ACK`. Thêm ví dụ 12.2 mất mạng rồi được gửi bù.
+- **Kéo theo `DATA_MODEL.md` (chưa sửa):** `room_t` thêm `ev_seq` và ring buffer 64
+  event; `client_t` thêm `acked_seq`, `retries`, `retry_at`, `last_rx`, `closing`,
+  `close_at`; thêm biến toàn cục `server_epoch`.
 
 ### v1.0.1 — 18/10/2026
 
