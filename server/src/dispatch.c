@@ -1,0 +1,129 @@
+#include "dispatch.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "auction.h"
+#include "auth.h"
+#include "event.h"
+#include "item.h"
+#include "log.h"
+#include "net.h"
+#include "room.h"
+#include "search.h"
+
+typedef void (*handler_t)(int ci, char **f, int nf);
+
+static void cmd_ping(int ci, char **f, int nf)
+{
+    line_t l;
+
+    (void)f;
+    (void)nf;
+    line_begin(&l, "OK_PONG");
+    reply(ci, &l);
+}
+
+/* Mỗi người thêm dòng cho lệnh của mình (PHAN_CONG.md). nfields tính cả tên lệnh. */
+static const struct {
+    const char *name;
+    int         nfields;
+    int         need_auth;
+    handler_t   fn;
+} TABLE[] = {
+    { "REGISTER",      3, 0, auth_register },
+    { "LOGIN",         3, 0, auth_login },
+    { "LOGOUT",        1, 1, auth_logout },
+    { "PING",          1, 0, cmd_ping },
+    { "LIST_ROOMS",    1, 1, room_cmd_list },
+    { "CREATE_ROOM",   2, 1, room_cmd_create },
+    { "JOIN_ROOM",     3, 1, room_cmd_join },
+    { "LEAVE_ROOM",    1, 1, room_cmd_leave },
+    { "ADD_ITEM",      7, 1, item_cmd_add },
+    { "DEL_ITEM",      3, 1, item_cmd_del },
+    { "LIST_ITEMS",    2, 1, item_cmd_list },
+    { "START_AUCTION", 2, 1, auction_cmd_start },
+    { "BID",           3, 1, auction_cmd_bid },
+    { "BUY_NOW",       2, 1, auction_cmd_buy_now },
+    { "SEARCH_ITEMS",  2, 1, search_cmd_items },
+    { "HISTORY",       1, 1, search_cmd_history },
+    { "ROOM_RESULT",   2, 1, search_cmd_room_result },
+};
+
+void reply(int ci, const line_t *l)
+{
+    snprintf(clients[ci].result, sizeof clients[ci].result, "OK");
+    net_send(ci, l);
+}
+
+void reply_err(int ci, const char *code, const char *msg)
+{
+    line_t l;
+
+    line_begin(&l, "ERR");
+    line_str(&l, code);
+    line_str(&l, msg);
+    snprintf(clients[ci].result, sizeof clients[ci].result, "%s", code);
+    net_send(ci, &l);
+}
+
+/* Tham số của lệnh để ghi log. Không bao giờ ghi mật khẩu (DATA_MODEL.md mục 7). */
+static void summary(char *out, size_t cap, char **f, int nf)
+{
+    size_t len = 0;
+    int last = nf, i;
+
+    out[0] = '\0';
+    if (strcmp(f[0], "REGISTER") == 0 || strcmp(f[0], "LOGIN") == 0)
+        last = nf > 2 ? 2 : nf;
+    for (i = 1; i < last && len < cap; i++)
+        len += (size_t)snprintf(out + len, cap - len, " %.40s", f[i]);
+    for (i = 0; out[i]; i++)
+        if ((unsigned char)out[i] < ' ')
+            out[i] = ' ';               /* mô tả có thể chứa xuống dòng */
+}
+
+void dispatch_line(int ci, char *line)
+{
+    client_t *c = &clients[ci];
+    char *f[MAX_FIELDS], user[MAX_USERNAME + 1], args[200] = "";
+    int nf, k, i, bad;
+    int ntable = (int)(sizeof TABLE / sizeof TABLE[0]);
+
+    if (line[0] == '\0')
+        return;                         /* P15: dòng rỗng thì bỏ qua */
+
+    nf = proto_split(line, f, MAX_FIELDS);
+    if (strcmp(f[0], "ACK") == 0) {     /* v1.1: không phải request, không trả lời */
+        event_on_ack(ci, f, nf);
+        return;
+    }
+
+    snprintf(user, sizeof user, "%s", c->username[0] ? c->username : "-");
+    c->result[0] = '\0';
+    for (k = 0; k < ntable && strcmp(f[0], TABLE[k].name) != 0; k++)
+        ;
+
+    if (k == ntable) {
+        reply_err(ci, "E_UNKNOWN_CMD", "Unknown command");
+        log_info("fd=%d %s:%d user=%s %.32s -> %s", c->fd, c->ip, c->port, user, f[0], c->result);
+        return;
+    }
+
+    bad = nf < 0;
+    for (i = 0; !bad && i < nf; i++)
+        if (proto_unescape(f[i]) < 0)
+            bad = 1;
+
+    if (bad || nf != TABLE[k].nfields)
+        reply_err(ci, "E_SYNTAX", "Wrong number of fields or bad escape");
+    else if (TABLE[k].need_auth && !c->username[0])
+        reply_err(ci, "E_AUTH", "Please log in");
+    else
+        TABLE[k].fn(ci, f, nf);
+
+    if (!bad && nf > 0)
+        summary(args, sizeof args, f, nf);
+    log_info("fd=%d %s:%d user=%s %s%s -> %s", c->fd, c->ip, c->port, user, TABLE[k].name, args,
+             c->result[0] ? c->result : "?");
+}
