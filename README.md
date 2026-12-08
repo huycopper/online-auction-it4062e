@@ -5,13 +5,13 @@ lớp 171136). Server viết bằng C trên Linux dùng `select()`, client viế
 Python + PySide6. Hai bên nói chuyện bằng giao thức OAP do nhóm tự thiết kế trên
 TCP thô.
 
-| Thành viên      | MSSV     | Phụ trách                                                                                                           |
-| --------------- | -------- | ------------------------------------------------------------------------------------------------------------------- |
-| Đồng Đại Huy    | 20235945 | Server lõi: vòng `select()`, framing, parser, tài khoản, lưu trữ, log, tìm kiếm và lịch sử. Ghép code, giữ tài liệu |
-| Hồ Ngọc Minh    | 20235973 | Server nghiệp vụ: phòng và quyền trong phòng, hàng đợi, engine đấu giá và đồng hồ 30 giây                           |
-| Nguyễn Việt Hòa | 20235936 | Client PySide6: luồng mạng, các màn hình, đếm ngược. Phía server: vật phẩm (`item.c`) và chat                       |
+| Thành viên      | MSSV     | Phụ trách (8 điểm lõi mỗi người, chi tiết ở `docs/PHAN_CONG.md`)                                        |
+| --------------- | -------- | ------------------------------------------------------------------------------------------------------- |
+| Đồng Đại Huy    | 20235945 | Trong phòng đấu giá: vào và rời phòng, quyền trong phòng, trả giá, mua ngay, đồng hồ 30 giây, gửi bù event, lưu file. Giữ tài liệu |
+| Hồ Ngọc Minh    | 20235973 | Kết nối và tài khoản: vòng `select()`, framing, parser, tài khoản, phiên, log, tìm kiếm và lịch sử |
+| Nguyễn Việt Hòa | 20235936 | Sảnh, vật phẩm và giao diện: tạo và liệt kê phòng (`lobby.c`), vật phẩm (`item.c`), toàn bộ client PySide6 |
 
-Lý do chia như vậy, thứ tự làm và cách bàn giao: [`docs/PHAN_CONG.md`](docs/PHAN_CONG.md).
+Lý do chia như vậy và ranh giới giữa các phần: [`docs/PHAN_CONG.md`](docs/PHAN_CONG.md).
 Việc cụ thể, hạn và điều kiện xong đến Checkpoint 2: [`docs/KE_HOACH_CP2.md`](docs/KE_HOACH_CP2.md).
 Bảng chia việc để mỗi người tự log tiến độ: [`docs/KE_HOACH_CP2.xlsx`](docs/KE_HOACH_CP2.xlsx).
 
@@ -21,8 +21,8 @@ Bảng chia việc để mỗi người tự log tiến độ: [`docs/KE_HOACH_C
 
 | Tài liệu                                   | Nội dung                                                | Ai đọc kỹ phần nào                                                |
 | ------------------------------------------ | ------------------------------------------------------- | ----------------------------------------------------------------- |
-| [`docs/PROTOCOL.md`](docs/PROTOCOL.md)     | Giao thức OAP v1.0.1: mọi message, mã lỗi, luật đấu giá | Huy: mục 1–4 · Minh: mục 5–7 · Hòa: mục 2, 6, 8 · **Cả nhóm: mục 0** |
-| [`docs/DATA_MODEL.md`](docs/DATA_MODEL.md) | Struct, file lưu trữ, mật khẩu, log, bất biến           | Huy: toàn bộ · Minh: mục 2–3, 9 · Hòa: mục 10                     |
+| [`docs/PROTOCOL.md`](docs/PROTOCOL.md)     | Giao thức OAP v1.1: mọi message, mã lỗi, luật đấu giá | Minh: mục 1–4, 9 · Huy: mục 5, 7, 8, 11 · Hòa: mục 2, 5, 6, 8, 11 · **Cả nhóm: mục 0** |
+| [`docs/DATA_MODEL.md`](docs/DATA_MODEL.md) | Struct, file lưu trữ, mật khẩu, log, bất biến           | Minh: mục 1–3, 7–8 · Huy: mục 2, 4–6, 9 · Hòa: mục 10            |
 | [`docs/KIEN_THUC_NEN.md`](docs/KIEN_THUC_NEN.md) | Giải thích nghiệp vụ đấu giá, socket TCP, framing, giao thức, `select()`, hai luồng ở client | Cả nhóm, đọc trước khi đọc hai tài liệu trên |
 | [`docs/KIEN_TRUC.md`](docs/KIEN_TRUC.md) | Sơ đồ kiến trúc, đường đi của một lượt BID, khối nào của ai | Cả nhóm |
 | File này                                   | Cấu trúc repo, cách build, quy ước code, quy trình Git  | Cả nhóm                                                           |
@@ -79,29 +79,30 @@ Project_OnlineAuction/
 └── data/                     dữ liệu khi chạy thử, không commit (đã có trong .gitignore)
 ```
 
-### Ai sửa file nào (dự kiến)
+### Ai sửa file nào
 
 Mỗi file có **một người chịu trách nhiệm**. Người khác muốn sửa thì báo người đó
 trước, để hai người không sửa cùng một file một lúc.
 
 | File                     | Nội dung                                               | Người phụ trách   |
 | ------------------------ | ------------------------------------------------------ | ----------------- |
-| `server/include/model.h` | struct và hằng số theo `DATA_MODEL.md`                 | Huy (Minh review) |
-| `server/src/main.c`      | đọc tham số, khởi động, tắt server                     | Huy               |
-| `server/src/net.c`       | vòng `select()`, accept, recv/send buffer, broadcast   | Huy               |
-| `server/src/proto.c`     | cắt dòng, tách field, escape, ghép message             | Huy               |
-| `server/src/dispatch.c`  | bảng lệnh → hàm xử lý, kiểm tra lỗi chung              | Huy               |
+| `server/include/model.h` | struct và hằng số theo `DATA_MODEL.md`                 | Minh (Huy review) |
+| `server/src/main.c`      | đọc tham số, khởi động, tắt server                     | Minh              |
+| `server/src/net.c`       | vòng `select()`, accept, recv/send buffer, broadcast   | Minh              |
+| `server/src/proto.c`     | cắt dòng, tách field, escape, ghép message             | Minh              |
+| `server/src/dispatch.c`  | bảng lệnh → hàm xử lý, kiểm tra lỗi chung              | Minh              |
+| `server/src/auth.c`      | `REGISTER`, `LOGIN`, `LOGOUT`, `crypt()`               | Minh              |
+| `server/src/log.c`       | ghi `server.log`                                       | Minh              |
+| `server/src/search.c`    | `SEARCH_ITEMS`, `HISTORY`, `ROOM_RESULT`               | Minh              |
+| `server/src/room.c`      | `JOIN_ROOM`, `LEAVE_ROOM`, tra cứu phòng               | Huy               |
+| `server/src/auction.c`   | `START_AUCTION`, `BID`, `BUY_NOW`, đồng hồ 30 giây     | Huy               |
 | `server/src/event.c`     | v1.1: đánh số event, ACK, gửi lại, gửi bù              | Huy               |
-| `server/src/auth.c`      | `REGISTER`, `LOGIN`, `LOGOUT`, `crypt()`               | Huy               |
 | `server/src/storage.c`   | đọc ghi các file trong `data/`                         | Huy               |
-| `server/src/log.c`       | ghi `server.log`                                       | Huy               |
-| `server/src/search.c`    | `SEARCH_ITEMS`, `HISTORY`, `ROOM_RESULT`               | Huy               |
-| `server/src/room.c`      | `CREATE_ROOM`, `JOIN_ROOM`, `LEAVE_ROOM`, `LIST_ROOMS` | Minh              |
+| `server/src/lobby.c`     | `CREATE_ROOM`, `LIST_ROOMS`                            | Hòa               |
 | `server/src/item.c`      | `ADD_ITEM`, `DEL_ITEM`, `LIST_ITEMS`                   | Hòa               |
-| `server/src/auction.c`   | `START_AUCTION`, `BID`, `BUY_NOW`, đồng hồ 30 giây     | Minh              |
-| `server/src/chat.c`      | `CHAT` (protocol v1.1)                                 | Hòa               |
+| `server/src/chat.c`      | `CHAT` (v1.2, chưa có)                                 | Hòa               |
 | `client/auction_client/` | toàn bộ client                                         | Hòa               |
-| `tests/`                 | mỗi người viết test cho phần của mình                  | Cả nhóm           |
+| `tests/oap_test.py`      | mỗi người chạy phần test của mình                      | Huy               |
 | `docs/`                  | tài liệu                                               | Huy               |
 
 ---

@@ -49,13 +49,15 @@ Theo [`PHAN_CONG.md`](PHAN_CONG.md). File cụ thể xem bảng "Ai sửa file n
 | Khối trong sơ đồ | Người phụ trách |
 |---|---|
 | Luồng GUI, luồng mạng (toàn bộ client) | Hòa |
-| Vòng lặp `select()`, listen socket, recv/send buffer, parser + dispatcher | Huy |
-| Tài khoản & phiên | Huy |
-| Phòng | Minh |
+| Vòng lặp `select()`, listen socket, recv/send buffer, parser + dispatcher | Minh |
+| Tài khoản & phiên, `server.log` | Minh |
+| Phòng: tạo, liệt kê (`lobby.c`) | Hòa |
+| Phòng: vào, rời, quyền trong phòng (`room.c`) | Huy |
 | Vật phẩm (thêm, xóa, xem) | Hòa |
-| Hàng đợi, đấu giá & đồng hồ | Minh |
-| Tìm kiếm & lịch sử | Huy |
-| Lưu trữ file, `server.log` | Huy |
+| Hàng đợi, đấu giá & đồng hồ | Huy |
+| Đánh số event, gửi lại, gửi bù (`event.c`) | Huy |
+| Lưu trữ file (`storage.c`) | Huy |
+| Tìm kiếm & lịch sử | Minh |
 
 ## 4. Môi trường và công cụ
 

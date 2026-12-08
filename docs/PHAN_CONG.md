@@ -1,94 +1,71 @@
-# Phân công và cách phối hợp
+# Phân công
 
-Nhóm trưởng chốt ngày 19/10/2026. So với bản trước, `item.c` (thêm, xóa, xem vật phẩm)
-và chat chuyển từ Minh sang Hòa. Ai sửa file nào xem bảng ở `README.md` mục 3.
+Nhóm trưởng chốt lại ngày 08/12/2026: **mỗi người 8 điểm lõi**, mỗi dòng điểm và mỗi file
+chỉ thuộc một người. So với bản ngày 06/12 có hai thay đổi:
+
+1. `CREATE_ROOM` và `LIST_ROOMS` (2 điểm) chuyển từ Minh sang Hòa. Hai lệnh này được tách
+   khỏi `room.c` sang file mới `lobby.c`.
+2. Huy và Minh đổi phần cho nhau: Huy nhận phần trong phòng đấu giá, Minh nhận phần kết
+   nối và tài khoản. Việc nhóm trưởng (tài liệu, file test, review) vẫn là của Huy.
 
 ---
 
 ## 1. Ai làm gì
 
-| Người | Phụ trách | Dòng điểm lõi (`DE_BAI.md` mục 2) | Nâng cao |
+| | **Huy** | **Minh** | **Hòa** |
 |---|---|---|---|
-| **Huy** | Server lõi: `main.c`, `net.c`, `proto.c`, `dispatch.c`, `auth.c`, `storage.c`, `log.c`, `search.c`. Ghép code, review PR, giữ tài liệu | Stream handling 1, socket I/O 2, tài khoản 2, đăng nhập và phiên 2, log 1 = **8** | Tìm kiếm, lịch sử (phía server) |
-| **Minh** | Server nghiệp vụ: `room.c` (tạo, liệt kê, vào, rời phòng, quyền trong phòng), `auction.c` (hàng đợi, trả giá, mua ngay, đồng hồ 30 giây) | Kiểm soát truy cập 1, tạo phòng 1, liệt kê phòng 1, vào phòng 2, trả giá 2, mua ngay 1, cảnh báo 30 giây 2 = **10** | Auto-bid |
-| **Hòa** | Toàn bộ client PySide6. Phía server: `item.c` và chat | Tạo vật phẩm 2, xóa vật phẩm 1, GUI 3 = **6** | Chat, màn hình tìm kiếm và lịch sử, biểu đồ |
+| Mảng | Trong phòng đấu giá | Kết nối và tài khoản | Sảnh, vật phẩm và giao diện |
+| Dòng điểm lõi (`DE_BAI.md` mục 2) | Kiểm soát truy cập phòng 1<br>Vào phòng 2<br>Trả giá 2<br>Mua ngay 1<br>Cảnh báo 30 giây và gia hạn 2 | Stream handling 1<br>Socket I/O 2<br>Đăng ký, quản lý tài khoản 2<br>Đăng nhập, quản lý phiên 2<br>Ghi log 1 | Tạo phòng 1<br>Liệt kê phòng 1<br>Tạo vật phẩm 2<br>Xóa vật phẩm 1<br>GUI 3 |
+| **Cộng** | **8** | **8** | **8** |
+| Nâng cao đã có | Cả phòng nhận đủ event: `ev_seq`, ACK, gửi lại, gửi bù | Tìm kiếm, lịch sử, kết quả phòng | Client tự nối lại khi rớt mạng: PING, đăng nhập lại, vào lại phòng |
+| Nâng cao làm thêm, nếu kịp | Auto-bid (v1.2) | Tìm theo khung giờ (P14) | Chat trong phòng (v1.2) |
+| File | `room.c` (vào, rời phòng) `auction.c` `event.c` `storage.c` | `main.c` `net.c` `proto.c` `dispatch.c` `auth.c` `log.c` `search.c` | `lobby.c` (tạo, liệt kê phòng) `item.c`, toàn bộ `client/` |
+| Khoảng | 1.070 dòng C | 1.160 dòng C | 230 dòng C + 1.210 dòng Python |
 
-Cộng lại 8 + 10 + 6 = 24 điểm lõi. **Điểm không phải thước đo khối lượng việc:** dòng
-GUI chỉ có 3 điểm, nhưng chức năng nào cũng cần màn hình của Hòa mới demo được.
+Cộng lại 8 + 8 + 8 = 24 điểm lõi, mỗi dòng trong `DE_BAI.md` mục 2 xuất hiện đúng một lần.
 
 ## 2. Vì sao chia như vậy
 
-1. **Chia theo tầng để ba người làm song song.** Mỗi người làm chủ yếu một ngôn ngữ và
-   một nhóm file. Chỗ nối giữa các phần đã có tài liệu: `PROTOCOL.md` giữa client và
-   server, `model.h` giữa các module server.
-2. **`item.c` tách khỏi `auction.c` theo trạng thái phòng** (`PROTOCOL.md` mục 6). Ở
-   mỗi giai đoạn chỉ một người được ghi dữ liệu vật phẩm:
+1. **Chia theo chặng đi của người dùng.** Kết nối và đăng nhập (Minh) → ở sảnh, tạo phòng,
+   chuẩn bị món (Hòa) → vào phòng và đấu giá (Huy). Mỗi người giải thích trọn một chặng.
+2. **Mỗi trạng thái phòng chỉ một người ghi dữ liệu** (`PROTOCOL.md` mục 6):
 
-   | Trạng thái phòng | Ai ghi dữ liệu vật phẩm | Ghi gì |
+   | Trạng thái phòng | Ai ghi | Ghi gì |
    |---|---|---|
-   | `WAITING` | Hòa (`item.c`) | thêm, xóa món |
-   | `RUNNING` | Minh (`auction.c`) | giá, người dẫn, trạng thái món |
-   | `FINISHED` | không ai | chỉ đọc: lịch sử, kết quả |
+   | `WAITING` | Hòa (`lobby.c`, `item.c`) | tạo phòng, thêm và xóa món |
+   | `RUNNING` | Huy (`auction.c`) | giá, người dẫn, trạng thái món |
+   | `FINISHED` | không ai | chỉ đọc: Minh (`search.c`) lấy lịch sử, kết quả |
 
-3. **Không ai giữ quá nhiều dòng điểm một mình.** Trước đây Minh giữ 13/24 điểm lõi
-   cùng `auction.c`, file khó nhất dự án. Bớt `item.c` thì Minh dồn sức vào `auction.c`.
-4. **Ai cũng có code C ở server để trả lời khi thầy hỏi.** `item.c` là module C dễ
-   nhất: nhận lệnh rồi trả lời, không có đồng hồ, không phát event. Hòa làm trọn chức
-   năng vật phẩm, từ form đến server.
-5. **Huy nặng việc nhất.** Phần của Huy là nền móng trên đường găng, và người review
-   mọi PR cần hiểu cả hệ thống.
+3. **`CREATE_ROOM`, `LIST_ROOMS` về Hòa** vì Hòa đã làm màn hình sảnh dùng đúng hai lệnh
+   này. Huy giữ `JOIN_ROOM`, vì vào phòng gắn với gửi bù event (`event.c`) và ảnh chụp
+   món đang đấu (`auction.c`), cả hai đều của Huy.
+4. **Điểm bằng nhau, số dòng code không bằng nhau.** Hòa nhiều dòng nhất, nhưng phần lớn
+   là Python giao diện, dễ đọc hơn C.
 
----
+## 3. Ranh giới, để không chồng chéo
 
-## 3. Thứ tự làm việc
+1. **Mỗi dòng điểm một chủ, mỗi file một chủ** (bảng mục 1). Muốn sửa file của người khác
+   thì nhắn chủ file.
+2. **Chức năng có cả server và màn hình:** chủ dòng điểm lo luật và server, Hòa lo màn hình
+   (đó là dòng GUI). Thầy hỏi "trả giá thấp quá thì sao" là câu của Huy. Thầy hỏi "giá mới
+   hiện lên màn hình bằng cách nào" là câu của Hòa.
+3. **Chỗ dùng chung có một người giữ:**
+   - `model.h` và bảng lệnh trong `dispatch.c`: Minh. Ai thêm lệnh thì chỉ thêm dòng của lệnh đó.
+   - `tests/oap_test.py`: Huy. Mỗi người chạy phần test của mình (`HUONG_DAN_CODE.md` mục 3).
+   - `PROTOCOL.md`, `DATA_MODEL.md`: Huy duyệt. Đổi luật thì sửa tài liệu trước (`PROTOCOL.md` mục 0).
+4. **Chức năng nâng cao làm thêm:** người làm viết cả server lẫn màn hình. Màn hình để trong
+   file riêng của người đó (ví dụ `client/auction_client/autobid_box.py`), Hòa chỉ gắn file
+   đó vào cửa sổ.
 
-### Ai chờ ai
+## 4. Việc từ nay đến cuối kỳ
 
-```
-Header của Huy (22/10)
-  └─► Khung server của Huy: select(), framing, LOGIN (27/10)
-        └─► room.c của Minh
-              ├─► item.c của Hòa ──► Minh test auction.c bằng món thật
-              └─► chat của Hòa
-```
+Mỗi người 3 việc. Chỉ có một buổi hẹn chung: **tối Chủ nhật 13/12, online**.
 
-Client không phải chờ server. Hòa chạy `nc -l 5500` làm server giả, cho client nối
-vào, rồi tự gõ các dòng response và event lấy từ `PROTOCOL.md` mục 12.
-
-### Theo giai đoạn
-
-| | Đến 27/10 | Đến Checkpoint 2 | Đến cuối kỳ |
+| | Việc 1: đến CN 13/12 | Việc 2: nếu kịp | Việc 3: trước buổi thuyết trình cuối kỳ |
 |---|---|---|---|
-| **Huy** | Header `model.h`, `net.h`, `dispatch.h` (22/10). `select()`, framing, `REGISTER`, `LOGIN` | Lưu file, log, `LOGOUT`, mất kết nối | `search.c`, ghép code, báo cáo |
-| **Minh** | `room.h` trước, rồi `CREATE_ROOM`, `LIST_ROOMS`, `JOIN_ROOM` | `auction.c`: `START_AUCTION`, `BID`, `BUY_NOW`, đồng hồ 30 giây | Auto-bid, chỉ làm khi engine đã chạy ổn |
-| **Hòa** | Khung màn hình, luồng mạng, đăng nhập thật | `item.c` trước, rồi màn hình phòng đấu giá, chạy trọn một phiên | Chat, màn hình tìm kiếm và lịch sử, hoàn thiện GUI |
+| **Huy** | Hiểu các file của mình, giảng lại cho nhóm khoảng 10 phút | Auto-bid: chốt luật v1.2 trong `PROTOCOL.md` mục 10 trước | Viết phần báo cáo và phần nói cho 5 dòng điểm + gửi bù event |
+| **Minh** | Như trên, với phần của Minh | Tìm theo khung giờ: chốt cách hiểu P14 trong `PROTOCOL.md` trước | Như trên, với 5 dòng điểm + tìm kiếm |
+| **Hòa** | Như trên, với phần của Hòa | Chat: `chat.c` và khung chat trong client | Như trên, với 5 dòng điểm + tự nối lại |
 
-## 4. Bàn giao
-
-| # | Ai giao cho ai | Giao gì | Khi nào | Trong lúc chờ |
-|---|---|---|---|---|
-| 1 | Huy → cả nhóm | Header `model.h`, `net.h`, `dispatch.h` | 22/10 | — |
-| 2 | Minh → Hòa | `room.h`: tìm phòng, kiểm tra chủ phòng và trạng thái phòng, duyệt thành viên. `item.c` và chat gọi các hàm này | Tuần đầu | Hòa làm client |
-| 3 | Hòa → Minh | `ADD_ITEM` chạy được | Đầu giai đoạn 2 | Minh tạo tạm vài món bằng một hàm chỉ dùng khi test |
-| 4 | Server → client | Lệnh nào merge vào `main` thì Hòa nối màn hình đó với server thật | Liên tục | Hòa test với server giả bằng `nc -l` |
-
-Khi đã có `ADD_ITEM`, Minh tạo món để test bằng một file lệnh trong `tests/` gửi qua
-`nc`. Cách tự ghi món vào `items.txt` chỉ dùng được sau khi Huy xong phần đọc file
-(giai đoạn 2).
-
-## 5. Quy tắc phối hợp
-
-1. **Tài liệu là hợp đồng.** Muốn đổi lệnh hay field thì tạo PR chỉ sửa `docs/` trước
-   (`README.md` mục 8). Chỗ nào chưa rõ thì hỏi trong group chat, không tự hiểu một kiểu.
-2. **Mỗi file một người phụ trách.** File chung duy nhất là bảng lệnh trong
-   `dispatch.c`: mỗi PR chỉ thêm các dòng cho lệnh của mình.
-3. **PR nhỏ, merge sớm:** mỗi lệnh hoặc mỗi màn hình một PR. Huy review trong vòng một
-   ngày để không ai bị kẹt.
-4. **Mỗi tuần ghép thử một lần, vào cuối tuần.** Chạy server bản `main` với client thật,
-   đi theo kịch bản `PROTOCOL.md` mục 12, được tới đâu thì tới đó. Chỗ hỏng tạo issue
-   trên GitHub, giao cho người phụ trách phần đó.
-
-## 6. Khi nào xem lại
-
-Ở Checkpoint 2, nhìn tiến độ thật rồi chia lại phần nâng cao: ai xong phần lõi trước thì
-nhận thêm. Nếu lúc đó Huy quá tải thì chuyển `search.c` cho người đang đi trước.
+Nhóm trưởng (Huy) còn ghép báo cáo và duyệt thay đổi tài liệu. Đó là việc điều phối, không
+tính vào điểm của ai.
