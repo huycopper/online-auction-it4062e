@@ -7,6 +7,7 @@
 #include "auth.h"
 #include "event.h"
 #include "item.h"
+#include "lobby.h"
 #include "log.h"
 #include "net.h"
 #include "room.h"
@@ -35,8 +36,8 @@ static const struct {
     { "LOGIN",         3, 0, auth_login },
     { "LOGOUT",        1, 1, auth_logout },
     { "PING",          1, 0, cmd_ping },
-    { "LIST_ROOMS",    1, 1, room_cmd_list },
-    { "CREATE_ROOM",   2, 1, room_cmd_create },
+    { "LIST_ROOMS",    1, 1, lobby_cmd_list_rooms },
+    { "CREATE_ROOM",   2, 1, lobby_cmd_create_room },
     { "JOIN_ROOM",     3, 1, room_cmd_join },
     { "LEAVE_ROOM",    1, 1, room_cmd_leave },
     { "ADD_ITEM",      7, 1, item_cmd_add },
