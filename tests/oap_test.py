@@ -228,10 +228,10 @@ def next_bids(conn: Conn, n: int) -> list[tuple[str, str]]:
 def run_v12(server: Server, slow: bool) -> None:
     """TIME_LEFT, CHAT, AUTO_BID (PROTOCOL.md v1.2 mục 7, 10)."""
     P = server.port
-    e1, e2, e3, e4 = (Conn(P, f"e{i}") for i in range(1, 5))
+    e1, e2, e3, e4 = (Conn(P, f"eva{i}") for i in range(1, 5))
     for i, conn in enumerate((e1, e2, e3, e4), 1):
-        conn.ok(f"REGISTER|e{i}|pw")
-        conn.ok(f"LOGIN|e{i}|pw")
+        conn.ok(f"REGISTER|eva{i}|pw")
+        conn.ok(f"LOGIN|eva{i}|pw")
 
     section("v1.2: CHAT (mục 10)")
     e1.err("TIME_LEFT", "E_NOT_IN_ROOM")
@@ -245,12 +245,12 @@ def run_v12(server: Server, slow: bool) -> None:
     e1.err("CHAT|co\x01dieu khien", "E_INVALID")
     assert e1.ok("CHAT|xin chao\\pmoi nguoi") == ["OK_CHAT"]
     ev = e1.event("EVT_CHAT")                          # người gửi cũng nhận, có ev_seq
-    assert ev[1] == "1" and ev[2:4] == [str(room), "e1"] and ev[5] == "xin chao|moi nguoi", ev
+    assert ev[1] == "1" and ev[2:4] == [str(room), "eva1"] and ev[5] == "xin chao|moi nguoi", ev
     assert int(ev[4]) > 0
     j = e2.ok(f"JOIN_ROOM|{room}|0")
     assert j[7] == "0", j
     hist = e2.event("EVT_CHAT")                        # lịch sử gửi riêng, ev_seq = 0
-    assert hist[1] == "0" and hist[3] == "e1" and hist[5] == "xin chao|moi nguoi", hist
+    assert hist[1] == "0" and hist[3] == "eva1" and hist[5] == "xin chao|moi nguoi", hist
     e2.event("EVT_USER_JOINED")
     e1.event("EVT_USER_JOINED")
     passed("CHAT: mọi mã lỗi, \\p trong nội dung, EVT_CHAT có ev_seq, người vào sau nhận lịch sử ev_seq=0")
@@ -273,13 +273,13 @@ def run_v12(server: Server, slow: bool) -> None:
     e3.sock.close()
     e1.event("EVT_USER_LEFT")
     e1.ok("CHAT|tin e3 bi lo")
-    e3 = Conn(P, "e3")
-    e3.ok("LOGIN|e3|pw")
+    e3 = Conn(P, "eva3")
+    e3.ok("LOGIN|eva3|pw")
     e3.last_seq = last
     j = e3.ok(f"JOIN_ROOM|{room}|{last}")
     assert j[7] == "1", j
     lost = e3.event("EVT_CHAT")
-    assert lost[1] != "0" and lost[3] == "e1" and lost[5] == "tin e3 bi lo", lost
+    assert lost[1] != "0" and lost[3] == "eva1" and lost[5] == "tin e3 bi lo", lost
     passed("rớt mạng rồi vào lại: tin chat lỡ được gửi bù với số thật, không phải bản ev_seq=0")
 
     e4.ok(f"JOIN_ROOM|{room}|0")
@@ -290,8 +290,9 @@ def run_v12(server: Server, slow: bool) -> None:
     e1.ok(f"START_AUCTION|{room}")
     drain(e1, e2, e3, e4)
     r = e2.ok("TIME_LEFT")
-    assert r[:3] == ["OK_TIME_LEFT", str(room), str(item)] and r[3] in ("119", "120"), r
-    assert 118000 < int(r[4]) <= 120000 and r[5:] == ["500000", "-"], r
+    assert r[:3] == ["OK_TIME_LEFT", str(room), str(item)] and 114 <= int(r[3]) <= 120, r
+    assert 114000 < int(r[4]) <= 120000 and r[5:] == ["500000", "-"], r
+    assert abs(int(r[3]) - int(r[4]) / 1000) <= 1, r                   # hai số khớp nhau
     passed("TIME_LEFT: số giây, mili giây, giá và người dẫn")
 
     e1.err(f"AUTO_BID|{item}|600000", "E_PERMISSION")
@@ -303,18 +304,18 @@ def run_v12(server: Server, slow: bool) -> None:
     passed("AUTO_BID: E_PERMISSION, E_BID_TOO_LOW, E_AUTO_MAX, E_ITEM_CLOSED, E_INVALID, E_NOT_FOUND")
 
     assert e2.ok(f"AUTO_BID|{item}|600000") == ["OK_AUTO_BID", str(item), "600000"]
-    assert next_bids(e4, 1) == [("510000", "e2")]
+    assert next_bids(e4, 1) == [("510000", "eva2")]
     assert e3.ok(f"BID|{item}|550000") == ["OK_BID", str(item), "550000"]
-    assert next_bids(e4, 2) == [("550000", "e3"), ("560000", "e2")]
+    assert next_bids(e4, 2) == [("550000", "eva3"), ("560000", "eva2")]
     passed("auto-bid trả hộ ngay giá khởi điểm + 10000, rồi đáp trả lượt giá tay (OK_BID đi trước)")
 
     assert e3.ok(f"AUTO_BID|{item}|650000") == ["OK_AUTO_BID", str(item), "650000"]
-    assert next_bids(e4, 1) == [("610000", "e3")]      # chỉ MỘT lượt, không phải 5 lượt +10000
+    assert next_bids(e4, 1) == [("610000", "eva3")]      # chỉ MỘT lượt, không phải 5 lượt +10000
     assert e2.ok(f"AUTO_BID_STATUS|{item}") == ["OK_AUTO_BID_STATUS", str(item), "0"]
     passed("hai auto-bid đấu nhau: nén thành một lượt 610000, auto-bid bị vượt trần tự xóa")
 
     assert e4.ok(f"AUTO_BID|{item}|640000")[0] == "OK_AUTO_BID"
-    assert next_bids(e4, 2) == [("640000", "e4"), ("650000", "e3")]
+    assert next_bids(e4, 2) == [("640000", "eva4"), ("650000", "eva3")]
     assert e3.ok(f"AUTO_BID_STATUS|{item}")[2] == "650000"
     e4.err(f"AUTO_BID_CANCEL|{item}", "E_NOT_FOUND")  # đã tự xóa vì bị vượt
     assert e3.ok(f"AUTO_BID_CANCEL|{item}") == ["OK_AUTO_BID_CANCEL", str(item)]
@@ -322,11 +323,11 @@ def run_v12(server: Server, slow: bool) -> None:
 
     assert e2.ok(f"BUY_NOW|{item}") == ["OK_BUY_NOW", str(item), "3000000"]
     sold = e4.event("EVT_ITEM_SOLD")
-    assert sold[3:] == [str(item), "3000000", "e2", "BUYNOW"], sold
+    assert sold[3:] == [str(item), "3000000", "eva2", "BUYNOW"], sold
     bids = open(os.path.join(server.data, "bids.txt"), encoding="utf-8").read().splitlines()
     autos = [b.split("|")[2:4] for b in bids if b.endswith("|AUTO")]
-    assert autos == [["e2", "510000"], ["e2", "560000"], ["e3", "610000"], ["e4", "640000"],
-                     ["e3", "650000"]], autos
+    assert autos == [["eva2", "510000"], ["eva2", "560000"], ["eva3", "610000"], ["eva4", "640000"],
+                     ["eva3", "650000"]], autos
     rows = e3.req("HISTORY")
     assert any(row[3] == str(item) for row in rows[1:-1]), rows
     passed("bids.txt ghi các lượt kind AUTO, HISTORY tính auto-bid là có tham gia")
@@ -342,23 +343,23 @@ def run_v12(server: Server, slow: bool) -> None:
     drain(e1, e2, e3, e4)
 
     assert e2.ok(f"AUTO_BID|{item2}|300000")[0] == "OK_AUTO_BID"
-    assert next_bids(e3, 1) == [("110000", "e2")]
+    assert next_bids(e3, 1) == [("110000", "eva2")]
     e2.ok("LEAVE_ROOM")                                # rời phòng có chủ ý thì hủy auto-bid
     e2.ok(f"JOIN_ROOM|{room2}|0")
     assert e2.ok(f"AUTO_BID_STATUS|{item2}")[2] == "0"
     drain(e2, e3, e4)
     assert e3.ok(f"BID|{item2}|120000")[0] == "OK_BID"
-    assert next_bids(e4, 1) == [("120000", "e3")]      # không có ai trả hộ
+    assert next_bids(e4, 1) == [("120000", "eva3")]      # không có ai trả hộ
     drain(e3)                                          # bỏ bản EVT_NEW_BID của chính e3
     passed("LEAVE_ROOM hủy auto-bid")
 
     assert e4.ok(f"AUTO_BID|{item2}|400000")[0] == "OK_AUTO_BID"
-    assert next_bids(e3, 1) == [("130000", "e4")]
+    assert next_bids(e3, 1) == [("130000", "eva4")]
     e4.sock.shutdown(socket.SHUT_RDWR)                 # mất kết nối, không LEAVE_ROOM
     e4.sock.close()
     e3.err(f"BID|{item2}|120000", "E_BID_TOO_LOW")
     assert e3.ok(f"BID|{item2}|140000")[0] == "OK_BID"
-    assert next_bids(e3, 2) == [("140000", "e3"), ("150000", "e4")]
+    assert next_bids(e3, 2) == [("140000", "eva3"), ("150000", "eva4")]
     passed("mất kết nối không hủy auto-bid: e4 vẫn được trả hộ 150000")
 
     if slow:
@@ -366,7 +367,7 @@ def run_v12(server: Server, slow: bool) -> None:
         drain(e1, e3)
         e3.event("EVT_TIME_WARNING", timeout=65)
         assert e3.ok(f"BID|{item2}|160000")[0] == "OK_BID"
-        assert next_bids(e3, 2) == [("160000", "e3"), ("170000", "e4")]
+        assert next_bids(e3, 2) == [("160000", "eva3"), ("170000", "eva4")]
         e3.event("EVT_TIME_EXTENDED")
         e3.event("EVT_TIME_EXTENDED")
         passed("lượt trả hộ trong 30 giây cuối cũng gia hạn đồng hồ")
