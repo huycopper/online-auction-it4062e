@@ -179,6 +179,13 @@ python3 tests/oap_test.py --server server/build-asan/server
 python3 tests/test_client_logic.py   # logic cảnh báo mạng trễ và protocol.py của client, ~1 giây
 ```
 
+Hai test client cần PySide6, chạy bằng Python trong `client/.venv` (không cần server):
+
+```bash
+client/.venv/Scripts/python tests/test_gui_smoke.py     # giao diện offscreen: chat, auto-bid, làm mới giờ, toast
+client/.venv/Scripts/python tests/test_net_thread.py    # tầng mạng: request treo, mất gói, --fake-delay-ms, PING (~16 giây)
+```
+
 Script tự bật server trên cổng ngẫu nhiên với thư mục dữ liệu tạm. Sửa code server xong
 thì chạy lại, phải ra "Tất cả đều PASS".
 
