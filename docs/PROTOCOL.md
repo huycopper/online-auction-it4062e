@@ -1,11 +1,12 @@
-# OAP — Online Auction Protocol v1.1
+# OAP — Online Auction Protocol v1.2
 
 Application-layer protocol for the Online Auction project (Topic 3, IT4062E).
 Built directly on raw TCP sockets. No third-party socket library is used.
 
-> **Trạng thái: ĐÃ CHỐT v1.1** ngày 30/11/2026, nhóm trưởng Đồng Đại Huy chốt. Bản chốt
-> trước là v1.0.1 (18/10/2026). v1.1 thêm cơ chế bảo đảm mọi thành viên nhận được event
-> và gửi lại khi mất (mục 8, 11). Các thay đổi xem mục 15.
+> **Trạng thái: v1.2** ngày 19/12/2026. v1.2 chỉ **thêm** lệnh, event và mã lỗi, không đổi
+> format message nào của v1.1: chat trong phòng, auto-bid, `TIME_LEFT` (nút làm mới thời gian)
+> (mục 7, 10). Bản chốt trước là v1.1 (30/11/2026): cơ chế bảo đảm mọi thành viên nhận được
+> event và gửi lại khi mất (mục 8, 11). Các thay đổi xem mục 15.
 > Dữ liệu và lưu trữ phía server: xem `DATA_MODEL.md` (chưa cập nhật theo v1.1).
 > Bản v0.1 nằm trong commit đầu tiên của repo (`git log -- docs/PROTOCOL.md`). Các thay đổi so với v0.1 xem mục 15.
 > Mã `P1`…`P17` trong tài liệu này trỏ tới trang rà soát v0.1.
@@ -130,6 +131,8 @@ không dựa vào `<message>`.
 | `E_BID_TOO_LOW` | Giá trả thấp hơn giá hiện tại + 10000 |
 | `E_SELF_BID` | Đang giữ giá cao nhất, không tự trả giá tiếp |
 | `E_NO_BUYNOW` | Vật phẩm không có giá mua ngay, hoặc giá đấu đã đạt giá mua ngay |
+| `E_RATE_LIMIT` | Gửi chat quá nhanh (v1.2) |
+| `E_AUTO_MAX` | Trần auto-bid không được ≥ giá mua ngay (v1.2) |
 | `E_INTERNAL` | Lỗi server |
 
 ### Thứ tự kiểm tra lỗi
@@ -164,6 +167,8 @@ bỏ escape.
 | `amount` của BID | 1 … 10¹² |
 | `duration_sec` | 60–3600 giây |
 | `last_seq` của `JOIN_ROOM` (v1.1) | 0 … 2 147 483 647 |
+| `text` của `CHAT` (v1.2) | 1–500 byte, không chỉ gồm khoảng trắng, không có ký tự điều khiển < 0x20 trừ `\n` |
+| `max_amount` của `AUTO_BID` (v1.2) | 1 … 10¹² |
 
 Giá dùng kiểu `long long` (64 bit) trong C. `int` chỉ chứa được tới khoảng 2,1 tỷ.
 
@@ -267,7 +272,7 @@ Server so `<last_seq>` với bộ đếm `ev_seq` hiện tại của phòng (m�
 | Điều kiện | `<replay>` | Sau `OK_JOINED`, server gửi riêng cho người vừa vào |
 |---|---|---|
 | `0 < last_seq ≤ ev_seq`, và event `last_seq + 1` còn trong ring buffer (hoặc `last_seq = ev_seq`, không thiếu gì) | `1` | Gửi bù các event `last_seq + 1` … `ev_seq`, đúng thứ tự, mỗi dòng giữ nguyên số của nó |
-| Các trường hợp còn lại | `0` | Nếu phòng `RUNNING`: một `EVT_ITEM_START` với `ev_seq = 0` mang **trạng thái hiện tại** của món đang đấu (P2) |
+| Các trường hợp còn lại | `0` | Nếu phòng `RUNNING`: một `EVT_ITEM_START` với `ev_seq = 0` mang **trạng thái hiện tại** của món đang đấu (P2). Rồi (v1.2) tối đa 20 tin chat gần nhất của phòng dưới dạng `EVT_CHAT` với `ev_seq = 0`, cũ trước mới sau (mục 10) |
 
 - `<ev_seq>` trong `OK_JOINED` là số event mới nhất của phòng **trước khi** có event
   vào phòng của chính người này. Khi `<replay> = 0`, client đặt `last_seq = <ev_seq>`.
@@ -414,6 +419,25 @@ Khi có BID hợp lệ và (deadline - now) <= 30:
 - `seconds_left` trong event = số giây còn lại, làm tròn lên, tính theo đồng hồ
   server (P4). Client tự tính deadline = giờ máy client + `seconds_left`.
 
+### Làm mới thời gian (v1.2)
+
+Event có thể tới chậm, nên client có nút "Làm mới": hỏi thẳng server số giây còn lại.
+
+```
+C → S : TIME_LEFT
+S → C : OK_TIME_LEFT|<room_id>|<item_id>|<seconds_left>|<ms_left>|<current_price>|<leader>
+      | ERR|E_NOT_IN_ROOM|You are not in a room
+      | ERR|E_ROOM_STATE|Auction is not running
+```
+
+- Áp dụng cho phòng client đang ở. Phòng không `RUNNING`, hoặc không có món `ACTIVE`
+  → `E_ROOM_STATE`.
+- `<seconds_left>` như trong event. `<ms_left>` là số mili giây còn lại (≥ 0), để client chỉnh
+  đồng hồ chính xác. `<leader>` là `-` nếu chưa ai trả giá.
+- **Không** chốt món trong lệnh này dù đã quá giờ: trả `0`, vòng `select()` kế tiếp sẽ chốt
+  và gửi event như thường. Không sinh event, không ghi file.
+- Client hiển thị đúng con số server trả về và đặt lại đồng hồ đếm ngược theo nó.
+
 ### Khi hết giờ
 
 ```
@@ -441,6 +465,7 @@ EVT_ITEM_UNSOLD|<ev_seq>|<room_id>|<item_id>
 EVT_AUCTION_END|<ev_seq>|<room_id>
 EVT_USER_JOINED|<ev_seq>|<room_id>|<username>|<member_count>
 EVT_USER_LEFT|<ev_seq>|<room_id>|<username>|<member_count>
+EVT_CHAT|<ev_seq>|<room_id>|<username>|<sent_at>|<text>      (v1.2, mục 10)
 EVT_KICKED|<reason>
 ```
 
@@ -451,6 +476,7 @@ EVT_KICKED|<reason>
 | `EVT_ITEM_SOLD`, `EVT_ITEM_UNSOLD`, `EVT_AUCTION_END` | Cả phòng |
 | `EVT_USER_JOINED` | Cả phòng, **kể cả người vừa vào** (đổi ở v1.1) |
 | `EVT_USER_LEFT` | Các thành viên còn lại. Người rời đã ra khỏi phòng nên không nhận |
+| `EVT_CHAT` | Cả phòng, kể cả người gửi. Lịch sử chat gửi riêng người vừa vào mang `ev_seq = 0` (mục 10) |
 | `EVT_KICKED` | Một kết nối, không đánh số. Server đóng kết nối sau khi gửi hết (mục 11) |
 
 - Khi món mới lên sàn: `current_price = start_price`, `leader = -`,
@@ -475,7 +501,8 @@ chưa. Chỉ chính client mới xác nhận được.
   Mỗi event của phòng lấy số `ev_seq + 1`. Số chỉ tăng, không dùng lại.
 - Event của phòng gửi cho **mọi thành viên của phòng tại lúc event được tạo**, kể cả
   người gây ra nó. Nhờ vậy dãy số mỗi thành viên nhận được luôn liền mạch.
-- Server giữ ít nhất `EVENT_RING = 64` event gần nhất của mỗi phòng để gửi lại.
+- Server giữ ít nhất `EVENT_RING` event gần nhất của mỗi phòng để gửi lại. Từ v1.2
+  `EVENT_RING = 256` (chat làm phòng sinh nhiều event hơn).
 - `ev_seq = 0` chỉ dùng cho ảnh chụp trạng thái khi vào phòng (mục 5): không thuộc
   dãy số, không `ACK`.
 
@@ -577,21 +604,97 @@ S → C : OK_ROOM_RESULT|<count>
 
 ---
 
-## 10. Nâng cao (sẽ chốt ở v1.2, sau khi phần lõi chạy ổn)
+## 10. Nâng cao: chat và auto-bid (v1.2)
 
-v1.1 dùng cho cơ chế bảo đảm nhận event (mục 8, 11), nên chat và auto-bid dời sang v1.2.
-`EVT_CHAT` là event của phòng nên sẽ mang `<ev_seq>` như các event khác ở mục 8.
+### 10.1 Chat trong phòng
 
 ```
-C → S : CHAT|<text>                      → EVT_CHAT|<room_id>|<user>|<text>
-C → S : AUTO_BID|<item_id>|<max_amount>  → OK_AUTO_BID|<item_id>|<max_amount>
-C → S : AUTO_BID_CANCEL|<item_id>        → OK_AUTO_BID_CANCEL|<item_id>
-S → C : EVT_OUTBID|<room_id>|<item_id>|<price>|<new_leader>   (gửi riêng)
+C → S : CHAT|<text>
+S → C : OK_CHAT
+      | ERR|E_INVALID|Chat text must be 1-500 bytes
+      | ERR|E_NOT_IN_ROOM|You are not in a room
+      | ERR|E_RATE_LIMIT|Too many messages, slow down
+        → broadcast EVT_CHAT cho cả phòng, kể cả người gửi
+
+EVT_CHAT|<ev_seq>|<room_id>|<username>|<sent_at>|<text>
 ```
 
-Auto-bid: khi người khác trả giá, server tự trả hộ `current + 10000` cho tới khi
-chạm trần `max_amount`. Xử lý ngay trong lượt bid đó, tuần tự. Luật chi tiết (hai
-người cùng bật auto-bid, tương tác với gia hạn 30 giây) chốt ở v1.2.
+- `EVT_CHAT` là **event của phòng** (mục 8): có `<ev_seq>`, vào ring buffer, được `ACK`,
+  gửi lại và gửi bù như mọi event. Không có `<seconds_left>`. `<sent_at>` là Unix timestamp
+  theo giờ server, `<text>` là field cuối.
+- Chat được ở mọi trạng thái phòng khi còn ở trong phòng. Chủ phòng chat được.
+- Thứ tự kiểm tra: `E_INVALID` (độ dài, chỉ khoảng trắng, ký tự điều khiển) →
+  `E_NOT_IN_ROOM` → `E_RATE_LIMIT`. Thứ tự message: `OK_CHAT` rồi `EVT_CHAT` (P6).
+- **Chống spam:** mỗi kết nối tối đa `CHAT_BURST = 5` tin trong `CHAT_WINDOW = 10` giây.
+  Tin bị từ chối thì không được gửi và không tính vào hạn mức.
+- **Lịch sử:** server giữ `CHAT_HISTORY = 20` tin gần nhất của mỗi phòng trong RAM. Khi
+  `JOIN_ROOM` cho `<replay> = 0`, sau ảnh chụp `EVT_ITEM_START|0|...` (nếu có) server gửi riêng
+  người vừa vào các tin đó dưới dạng `EVT_CHAT|0|...`, cũ trước mới sau. `ev_seq = 0`:
+  không thuộc dãy số, không `ACK`. Khi `<replay> = 1` không gửi, vì tin lỡ đã nằm trong phần
+  gửi bù. Thứ tự: `OK_JOINED` → (gửi bù) hoặc (ảnh chụp món + lịch sử chat) → `EVT_USER_JOINED`.
+- Chat không lưu xuống file, và **server không ghi nội dung chat vào log**, chỉ ghi
+  `CHAT len=<n>`.
+
+### 10.2 Auto-bid
+
+```
+C → S : AUTO_BID|<item_id>|<max_amount>
+S → C : OK_AUTO_BID|<item_id>|<max_amount>
+      | ERR|E_NOT_IN_ROOM|You are not in a room
+      | ERR|E_ROOM_STATE|Auction is not running
+      | ERR|E_ITEM_CLOSED|Item is no longer on the floor
+      | ERR|E_PERMISSION|Room owner cannot bid
+      | ERR|E_BID_TOO_LOW|Auto-bid limit must be at least <price + 10000>
+      | ERR|E_AUTO_MAX|Auto-bid limit must be below the buy-now price <buynow>
+        → nếu người đặt không đang dẫn, server trả giá hộ ngay (EVT_NEW_BID ...)
+
+C → S : AUTO_BID_CANCEL|<item_id>
+S → C : OK_AUTO_BID_CANCEL|<item_id>
+      | ERR|E_NOT_FOUND|No auto-bid for this item
+
+C → S : AUTO_BID_STATUS|<item_id>
+S → C : OK_AUTO_BID_STATUS|<item_id>|<max_amount>       (0 = không có auto-bid)
+```
+
+Thứ tự kiểm tra của `AUTO_BID`: `E_INVALID` → `E_NOT_IN_ROOM` → `E_ROOM_STATE` →
+`E_ITEM_CLOSED` (kể cả P12) → `E_PERMISSION` → `E_BID_TOO_LOW` (`max < price + 10000`) →
+`E_AUTO_MAX` (`buynow_price > 0` và `max ≥ buynow_price`).
+`AUTO_BID_CANCEL` và `AUTO_BID_STATUS` chỉ cần đăng nhập, không cần đang ở trong phòng.
+
+**Luật:**
+
+1. Auto-bid gắn với **(username, item_id)**, chỉ đặt được cho món đang `ACTIVE` của phòng
+   mình đang ở. Đặt lại thì thay trần cũ. Người đang dẫn giá đặt được (chỉ ghi nhận).
+2. **Auto-bid không bao giờ mua ngay**: trần luôn < `buynow_price`.
+3. Ý nghĩa: "khi tôi không dẫn giá, server trả hộ `giá hiện tại + 10000`, lần lượt, tới khi
+   chạm trần". Mọi lượt trả hộ là lượt `BID` hợp lệ: ≥ giá hiện tại + 10000, ghi `bids.txt`
+   (kind `AUTO`), tính gia hạn 30 giây, broadcast `EVT_NEW_BID` như thường.
+4. **Nén chuỗi trả giá qua lại.** Khi hai auto-bid đấu nhau, server không phát từng bước
+   10000 mà tính thẳng kết quả của chuỗi "+10000 luân phiên" rồi chỉ phát **1 hoặc 2**
+   `EVT_NEW_BID`. Kết quả (giá cuối, người dẫn, người bị loại) giống hệt chạy từng bước.
+   Gọi `P` là giá hiện tại, `L` người đang dẫn (trần `x` nếu có auto-bid, ngược lại `x = P`),
+   `Y` người thách đấu có trần `y` cao nhất (hòa: đặt sớm hơn thắng). Với `INC = 10000`,
+   `kx` = số chẵn lớn nhất ≤ `(x - P) / INC`, `ky` = số lẻ lớn nhất ≤ `(y - P) / INC`:
+   - `ky > kx`: `Y` thắng, một lượt giá `P + (kx + 1) * INC` của `Y`.
+   - ngược lại: hai lượt, `Y` trả `P + ky * INC` rồi `L` trả `P + (ky + 1) * INC`, `L` thắng.
+   Hòa trần giữa người đang dẫn và người thách đấu thì **người đang dẫn thắng**.
+5. Kích hoạt ngay sau mỗi lượt giá hợp lệ (tay hoặc tự động) và ngay sau `OK_AUTO_BID`.
+6. Auto-bid **vẫn chạy khi người đặt mất kết nối** (như lượt giá đã trả, mục 11). Bị xóa
+   khi: `AUTO_BID_CANCEL`; người đặt gửi `LEAVE_ROOM` (mất kết nối hay `LOGOUT` thì **không**
+   xóa); món đóng (bán, mua ngay, không bán được); bị vượt trần.
+7. **Không có event riêng báo "auto-bid đã hết"** (đóng `EVT_OUTBID` theo phương án B ở mục 14).
+   Client tự suy ra từ `EVT_NEW_BID`: món của mình, người dẫn không phải mình,
+   `price + 10000 > trần` của mình. Sau khi kết nối lại, client hỏi `AUTO_BID_STATUS`.
+8. Auto-bid chỉ nằm trong RAM. Server khởi động lại thì phòng đang chạy đã `FINISHED` (mục 11).
+9. Thứ tự message: `OK_BID` (hoặc `OK_AUTO_BID`) → `EVT_NEW_BID` của lượt tay
+   (→ `EVT_TIME_EXTENDED`) → các `EVT_NEW_BID` trả hộ (mỗi cái có thể kèm `EVT_TIME_EXTENDED`).
+
+### 10.3 Cảnh báo mạng trễ (chỉ phía client)
+
+Không có message mới. Client đo RTT bằng `PING` (5 giây một lần khi đang ở phòng) và bằng
+mọi response; hiện thông báo nổi không chặn thao tác khi RTT ≥ 1 giây, khi sắp hết giờ mà
+RTT đủ lớn để lượt trả giá tới trễ, khi một request chờ quá 3 giây, khi nhận event bị gửi lại
+(dấu hiệu mất gói), và khi mất hoặc có lại kết nối.
 
 ---
 
@@ -621,7 +724,8 @@ IDLE_TIMEOUT  = 30 giây
 ```
 
 - `PING` là request bình thường (theo luật P6), dùng được cả khi chưa đăng nhập.
-- Client gửi `PING` khi đã 10 giây chưa gửi gì lên server. Không nhận được `OK_PONG`
+- Client gửi `PING` khi đã 10 giây chưa gửi gì lên server (v1.2: 5 giây khi đang ở trong
+  phòng, để số đo RTT luôn mới cho cảnh báo mạng trễ, mục 10.3). Không nhận được `OK_PONG`
   trong 10 giây thì client coi kết nối đã chết, đóng nó và kết nối lại.
 - Server không nhận được byte nào từ một kết nối trong 30 giây thì đóng kết nối đó.
 
@@ -771,7 +875,7 @@ Dòng số 45 có `seconds_left = 97` vì server tính lại theo đồng hồ l
 | Mua ngay | 1 | `BUY_NOW` |
 | Ghi log | 1 | `server.log` |
 | Cảnh báo 30s + gia hạn | 2 | `EVT_TIME_WARNING` `EVT_TIME_EXTENDED` |
-| Nâng cao | 2-10 | mục 9, 10; bảo đảm nhận event (`ACK`, gửi lại, gửi bù) ở mục 8, 11 |
+| Nâng cao | 2-10 | mục 9, 10 (chat, auto-bid, `TIME_LEFT`, cảnh báo mạng trễ); bảo đảm nhận event (`ACK`, gửi lại, gửi bù) ở mục 8, 11 |
 | GUI | 3 | client |
 
 ---
@@ -782,14 +886,28 @@ Dòng số 45 có `seconds_left = 97` vì server tính lại theo đồng hồ l
 |---|---|---|
 | P14 | Đề bài yêu cầu "search by time slot". Phương án A: thêm giờ bắt đầu dự kiến cho phòng (`CREATE_ROOM|name|start_at`) và tìm theo khoảng giờ. Phương án B: tìm theo khoảng thời gian món đã được đấu (`ended_at`). | Hỏi thầy ở Checkpoint 1 |
 | P16 | Đã chọn `crypt()` có sẵn của hệ thống (`DATA_MODEL.md` mục 7). Cần thầy xác nhận được phép dùng | Hỏi thầy ở Checkpoint 1 |
-| — | Luật chi tiết của chat và auto-bid | v1.2 |
-| — | `EVT_OUTBID` chỉ gửi riêng một người nên không vào được dãy `ev_seq` của phòng. Phương án A: không đánh số, không `ACK`. Phương án B: bỏ event này, client tự suy ra từ `EVT_NEW_BID` | v1.2 |
-| — | Các hằng số `ACK_TIMEOUT` 3 s, `MAX_RETRIES` 3, `PING_INTERVAL` 10 s, `IDLE_TIMEOUT` 30 s, `EVENT_RING` 64, `CLOSE_FLUSH_TIMEOUT` 2 s là giá trị đề xuất | Chỉnh sau khi chạy thử |
+| — | ~~Luật chi tiết của chat và auto-bid~~ | Đã chốt ở v1.2 (mục 10) |
+| — | ~~`EVT_OUTBID`~~ | Đã chốt ở v1.2: chọn phương án B, bỏ event này, client tự suy ra từ `EVT_NEW_BID` (mục 10.2, luật 7) |
+| — | Các hằng số `ACK_TIMEOUT` 3 s, `MAX_RETRIES` 3, `PING_INTERVAL` 10 s, `IDLE_TIMEOUT` 30 s, `EVENT_RING` 256, `CLOSE_FLUSH_TIMEOUT` 2 s là giá trị đề xuất | Chỉnh sau khi chạy thử |
 | — | Cơ chế ở mục 8 và 11 đã đủ yêu cầu "mọi người phải nhận được, phát hiện được ai chưa nhận và gửi lại" của thầy chưa | Hỏi thầy ở Checkpoint 2 |
 
 ---
 
 ## 15. Lịch sử thay đổi
+
+### v1.2 — 19/12/2026
+
+Hoàn thành ba việc "Planned next" của Checkpoint 2 và thêm cảnh báo mạng trễ. Chỉ thêm,
+không đổi format message của v1.1.
+
+- Mục 2: thêm mã lỗi `E_RATE_LIMIT`, `E_AUTO_MAX`.
+- Mục 3: thêm giới hạn `text` của `CHAT` và `max_amount` của `AUTO_BID`.
+- Mục 5: lịch sử chat gửi cho người vào phòng khi `<replay> = 0`.
+- Mục 7: thêm `TIME_LEFT` / `OK_TIME_LEFT` (nút làm mới thời gian).
+- Mục 8: thêm `EVT_CHAT`; `EVENT_RING` tăng từ 64 lên 256.
+- Mục 10: chat (10.1), auto-bid với luật nén chuỗi trả giá (10.2), cảnh báo mạng trễ phía
+  client (10.3). `bids.txt` có thêm kind `AUTO`.
+- Mục 14: đóng hai dòng chat/auto-bid và `EVT_OUTBID` (phương án B).
 
 ### v1.1 — 30/11/2026
 

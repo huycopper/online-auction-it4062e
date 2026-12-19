@@ -12,8 +12,8 @@ TCP thô.
 | Nguyễn Việt Hòa | 20235936 | Sảnh, vật phẩm và giao diện: tạo và liệt kê phòng (`lobby.c`), vật phẩm (`item.c`), toàn bộ client PySide6 |
 
 Lý do chia như vậy và ranh giới giữa các phần: [`docs/PHAN_CONG.md`](docs/PHAN_CONG.md).
-Việc cụ thể, hạn và điều kiện xong đến Checkpoint 2: [`docs/KE_HOACH_CP2.md`](docs/KE_HOACH_CP2.md).
-Bảng chia việc để mỗi người tự log tiến độ: [`docs/KE_HOACH_CP2.xlsx`](docs/KE_HOACH_CP2.xlsx).
+Kế hoạch và đặc tả việc làm sau Checkpoint 1 (chat, auto-bid, làm mới thời gian, cảnh báo mạng trễ):
+[`docs/KE_HOACH_V1.2.md`](docs/KE_HOACH_V1.2.md). Kịch bản demo: [`docs/DEMO_V1.2.md`](docs/DEMO_V1.2.md).
 
 ---
 
@@ -21,7 +21,7 @@ Bảng chia việc để mỗi người tự log tiến độ: [`docs/KE_HOACH_C
 
 | Tài liệu                                   | Nội dung                                                | Ai đọc kỹ phần nào                                                |
 | ------------------------------------------ | ------------------------------------------------------- | ----------------------------------------------------------------- |
-| [`docs/PROTOCOL.md`](docs/PROTOCOL.md)     | Giao thức OAP v1.1: mọi message, mã lỗi, luật đấu giá | Minh: mục 1–4, 9 · Huy: mục 5, 7, 8, 11 · Hòa: mục 2, 5, 6, 8, 11 · **Cả nhóm: mục 0** |
+| [`docs/PROTOCOL.md`](docs/PROTOCOL.md)     | Giao thức OAP v1.2: mọi message, mã lỗi, luật đấu giá | Minh: mục 1–4, 9 · Huy: mục 5, 7, 8, 11 · Hòa: mục 2, 5, 6, 8, 11 · **Cả nhóm: mục 0** |
 | [`docs/DATA_MODEL.md`](docs/DATA_MODEL.md) | Struct, file lưu trữ, mật khẩu, log, bất biến           | Minh: mục 1–3, 7–8 · Huy: mục 2, 4–6, 9 · Hòa: mục 10            |
 | [`docs/KIEN_THUC_NEN.md`](docs/KIEN_THUC_NEN.md) | Giải thích nghiệp vụ đấu giá, socket TCP, framing, giao thức, `select()`, hai luồng ở client | Cả nhóm, đọc trước khi đọc hai tài liệu trên |
 | [`docs/KIEN_TRUC.md`](docs/KIEN_TRUC.md) | Sơ đồ kiến trúc, đường đi của một lượt BID, khối nào của ai | Cả nhóm |
@@ -60,8 +60,8 @@ Project_OnlineAuction/
 │   ├── DATA_MODEL.md         dữ liệu và lưu trữ
 │   ├── DE_BAI.md             đề bài và tiêu chí chấm
 │   ├── PHAN_CONG.md          phân công, thứ tự làm, bàn giao
-│   ├── KE_HOACH_CP2.md       việc, hạn, bàn giao đến Checkpoint 2
-│   ├── KE_HOACH_CP2.xlsx     bảng chia việc CP2, mỗi người tự log tiến độ
+│   ├── KE_HOACH_V1.2.md      kế hoạch và đặc tả v1.2 (chat, auto-bid, TIME_LEFT, cảnh báo mạng)
+│   ├── DEMO_V1.2.md          kịch bản demo v1.2
 │   ├── KIEN_THUC_NEN.md      giải thích kiến thức nền
 │   ├── KIEN_TRUC.md          sơ đồ kiến trúc
 │   ├── HUONG_DAN_CODE.md     bản đồ code, mỗi người đọc và tự kiểm tra phần nào
@@ -100,9 +100,11 @@ trước, để hai người không sửa cùng một file một lúc.
 | `server/src/storage.c`   | đọc ghi các file trong `data/`                         | Huy               |
 | `server/src/lobby.c`     | `CREATE_ROOM`, `LIST_ROOMS`                            | Hòa               |
 | `server/src/item.c`      | `ADD_ITEM`, `DEL_ITEM`, `LIST_ITEMS`                   | Hòa               |
-| `server/src/chat.c`      | `CHAT` (v1.2, chưa có)                                 | Hòa               |
-| `client/auction_client/` | toàn bộ client                                         | Hòa               |
+| `server/src/chat.c`      | `CHAT`, lịch sử chat khi vào phòng (v1.2)              | Hòa               |
+| `server/src/autobid.c`   | `AUTO_BID`, `AUTO_BID_CANCEL`, `AUTO_BID_STATUS` (v1.2) | Huy               |
+| `client/auction_client/` | toàn bộ client (`netmonitor.py`, `toasts.py`: cảnh báo mạng trễ, v1.2) | Hòa |
 | `tests/oap_test.py`      | mỗi người chạy phần test của mình                      | Huy               |
+| `tests/test_client_logic.py` | unit test logic client, không cần GUI, không cần server | Hòa           |
 | `docs/`                  | tài liệu                                               | Huy               |
 
 ---
@@ -174,6 +176,7 @@ Gõ từng dòng rồi Enter, ví dụ `REGISTER|binh|1234`, `LOGIN|binh|1234`,
 python3 tests/oap_test.py            # mọi lệnh, mọi mã lỗi, gửi lại và gửi bù (~40 giây)
 python3 tests/oap_test.py --slow     # thêm đồng hồ 30 giây (~2 phút)
 python3 tests/oap_test.py --server server/build-asan/server
+python3 tests/test_client_logic.py   # logic cảnh báo mạng trễ và protocol.py của client, ~1 giây
 ```
 
 Script tự bật server trên cổng ngẫu nhiên với thư mục dữ liệu tạm. Sửa code server xong
@@ -186,7 +189,8 @@ cd client
 .venv\Scripts\python -m auction_client --host 127.0.0.1 --port 5500
 ```
 
-Trên Linux và macOS thì dùng `.venv/bin/python`. Mở nhiều cửa sổ client để giả làm
+Thêm `--fake-delay-ms 1500` để giả làm mạng chậm khi demo cảnh báo mạng trễ (mỗi request bị
+giữ 1500 ms trước khi gửi). Trên Linux và macOS thì dùng `.venv/bin/python`. Mở nhiều cửa sổ client để giả làm
 nhiều người. Client tự kết nối lại khi mất mạng và vào lại phòng cũ.
 
 Chạy server trong WSL và client trên Windows vẫn nối được qua `127.0.0.1`, vì

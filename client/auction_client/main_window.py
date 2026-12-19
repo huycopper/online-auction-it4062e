@@ -4,21 +4,24 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QLabel, QMainWindow, QMessageBox, QStackedWidget
 
 from .lobby_page import LobbyPage
 from .login_page import LoginPage
 from .models import RoomInfo, error_text
 from .net import NetThread
+from .netmonitor import NetworkMonitor
 from .room_page import RoomPage
+from .toasts import ToastHost
 
 Callback = Callable[[list[list[str]]], None]
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, host: str, port: int) -> None:
+    def __init__(self, host: str, port: int, fake_delay: float = 0.0) -> None:
         super().__init__()
-        self.setWindowTitle("Online Auction · nhóm 04")
+        self.setWindowTitle("Online Auction · nhóm 05")
         self.resize(1180, 760)
         self.username = ""
         self._password = ""                  # chỉ giữ trong RAM để tự đăng nhập lại khi mất kết nối
@@ -40,14 +43,33 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.user_label)
         self.statusBar().addPermanentWidget(self.ping_label)
 
+        # Cảnh báo mạng trễ: monitor quyết định, toast hiển thị (không modal)
+        self.toasts = ToastHost(self)
+        self.monitor = NetworkMonitor(self.toasts_notify)
+        QShortcut(QKeySequence("F5"), self, activated=self._refresh_time_shortcut)
+
         # Signal từ luồng mạng được Qt đưa sang luồng GUI theo đúng thứ tự phát
         self.net = NetThread(host, port)
+        self.net.fake_delay = fake_delay
         self.net.connected.connect(self._on_connected)
         self.net.disconnected.connect(self._on_disconnected)
         self.net.response.connect(self._on_response)
         self.net.event.connect(self._on_event)
         self.net.rtt_changed.connect(self._on_rtt)
+        self.net.stalled.connect(self.monitor.on_stalled)
+        self.net.link_issue.connect(self.monitor.on_link_issue)
         self.net.start()
+
+    def toasts_notify(self, key: str, level: str, title: str, text: str, sticky: bool) -> None:
+        self.toasts.show_toast(key, level, title, text, sticky=sticky)
+
+    def resizeEvent(self, event) -> None:         # noqa: N802 (tên hàm của Qt)
+        super().resizeEvent(event)
+        self.toasts.relayout()
+
+    def _refresh_time_shortcut(self) -> None:
+        if self.stack.currentWidget() is self.room_page:
+            self.room_page.refresh_time()
 
     # ---- gửi request
     def send(self, fields: list[object], callback: Callback | None = None) -> None:
@@ -102,18 +124,23 @@ class MainWindow(QMainWindow):
     def _on_connected(self) -> None:
         self.conn_label.setText(f"Đã kết nối {self.net.host}:{self.net.port}")
         self.stack.setEnabled(True)
+        self.monitor.on_connected()
         if self.username:
             self._relogin()
 
     def _on_disconnected(self, reason: str) -> None:
         self.conn_label.setText(f"{reason}. Đang thử kết nối lại…")
         self.stack.setEnabled(False)
+        self.monitor.on_disconnected(reason)
         if self.room is not None:
             self.room_page.note("Mất kết nối. Đang thử kết nối lại…")
 
     def _on_rtt(self, rtt: float) -> None:
+        color = "#0f766e" if rtt < 0.3 else "#b45309" if rtt < 1.0 else "#b42318"
+        self.ping_label.setStyleSheet(f"color: {color}; font-weight: 600;")
         self.ping_label.setText(f"Ping {rtt * 1000:.0f} ms")
         self.room_page.rtt = rtt
+        self.monitor.on_rtt(rtt)
 
     def _relogin(self) -> None:
         """Kết nối lại xong: đăng nhập lại, rồi vào lại phòng cũ để được gửi bù (PROTOCOL.md mục 11)."""

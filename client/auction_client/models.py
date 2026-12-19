@@ -36,7 +36,11 @@ class ItemOnFloor:         # từ EVT_ITEM_START, cập nhật bằng EVT_NEW_BI
         return math.ceil(self.seconds_left())
 
     def min_bid(self) -> int:
-        return self.current_price + 10000
+        return self.current_price + MIN_INCREMENT
+
+
+MIN_INCREMENT = 10000
+MAX_CHAT_BYTES = 500
 
 
 def deadline_from(seconds_left: int, rtt: float) -> float:
@@ -67,6 +71,8 @@ ERROR_TEXT = {
     "E_BID_TOO_LOW": "Giá trả quá thấp.",
     "E_SELF_BID": "Bạn đang giữ giá cao nhất rồi.",
     "E_NO_BUYNOW": "Vật phẩm này không mua ngay được.",
+    "E_RATE_LIMIT": "Bạn gửi quá nhanh, chờ vài giây rồi thử lại.",
+    "E_AUTO_MAX": "Trần tự động phải thấp hơn giá mua ngay.",
     "E_INTERNAL": "Lỗi server.",
     "E_DISCONNECTED": "Mất kết nối tới server.",
 }

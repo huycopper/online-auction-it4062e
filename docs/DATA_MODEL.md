@@ -3,8 +3,8 @@
 Tài liệu đi kèm `PROTOCOL.md` v1.1. Quy định dữ liệu server giữ trong RAM, cách
 lưu xuống file, cách băm mật khẩu và format log.
 
-> **Trạng thái: ĐÃ CHỐT v1.1** ngày 30/11/2026, nhóm trưởng Đồng Đại Huy chốt. Code tương
-> ứng: `server/include/model.h`.
+> **Trạng thái: v1.2** ngày 19/12/2026 (v1.1 chốt ngày 30/11/2026, nhóm trưởng Đồng Đại Huy).
+> Code tương ứng: `server/include/model.h`, `server/src/autobid.c`.
 > Sửa tài liệu theo đúng quy tắc ở mục 0 của `PROTOCOL.md`: sửa tài liệu trước,
 > tăng phiên bản, ghi vào mục 11, báo nhóm.
 
@@ -58,11 +58,18 @@ D5 vẫn nên **hỏi thầy một câu ở Checkpoint 1** cho chắc.
 #define OUT_BUF_LIMIT  (1 << 20) /* 1 MB, xem mục 2 */
 
 /* v1.1: bảo đảm nhận event (PROTOCOL.md mục 8, 11) */
-#define EVENT_RING          64   /* số event gần nhất mỗi phòng giữ lại để gửi lại / gửi bù */
+#define EVENT_RING          256  /* số event gần nhất mỗi phòng giữ lại để gửi lại / gửi bù (v1.2: 64 → 256) */
 #define ACK_TIMEOUT         3    /* giây chờ ACK trước khi gửi lại */
 #define MAX_RETRIES         3    /* gửi lại ngần này lần vẫn không ACK thì đóng kết nối */
 #define IDLE_TIMEOUT        30   /* giây im lặng thì đóng kết nối */
 #define CLOSE_FLUSH_TIMEOUT 2    /* giây chờ gửi hết send buffer trước khi đóng */
+
+/* v1.2: chat và auto-bid (PROTOCOL.md mục 10) */
+#define MAX_CHAT       500       /* byte */
+#define CHAT_HISTORY   20        /* tin gần nhất mỗi phòng giữ để gửi cho người vào sau */
+#define CHAT_BURST     5         /* tối đa ngần này tin ... */
+#define CHAT_WINDOW    10        /* ... trong ngần này giây, mỗi kết nối */
+#define MAX_AUTOBIDS   2000
 
 typedef long long money_t;      /* VND, 64 bit */
 ```
@@ -93,6 +100,13 @@ typedef struct {
     char *line;                     /* dòng đã escape, chưa có <seconds_left> và '\n' */
 } event_t;
 
+/* v1.2: một tin chat giữ lại để gửi cho người vào phòng sau */
+typedef struct {
+    char   user[MAX_USERNAME + 1];
+    time_t ts;
+    char   text[MAX_CHAT + 1];
+} chat_msg_t;
+
 typedef struct {
     int           id;               /* bắt đầu từ 1 */
     char          name[MAX_NAME + 1];
@@ -102,6 +116,8 @@ typedef struct {
     int           active_item;      /* RAM: item_id đang đấu, 0 nếu không có */
     int           ev_seq;           /* RAM, v1.1: số event mới nhất, 0 khi server khởi động */
     event_t       ring[EVENT_RING]; /* RAM, v1.1: event số k nằm ở ring[k % EVENT_RING] */
+    chat_msg_t    chat[CHAT_HISTORY]; /* RAM, v1.2: tin k nằm ở chat[k % CHAT_HISTORY] */
+    int           chat_count;       /* RAM, v1.2: tổng số tin đã nhận */
 } room_t;
 
 typedef struct {
@@ -138,10 +154,20 @@ typedef struct {
     time_t  last_rx;                /* lần cuối nhận được byte nào đó, để đóng khi im lặng */
     int     closing;                /* đang đóng: chờ gửi hết send buffer */
     time_t  close_at;
+    time_t  chat_ts[CHAT_BURST];    /* v1.2: giờ của CHAT_BURST tin gần nhất, vòng tròn */
+    int     chat_idx;
     int     kill;                   /* đóng ở cuối vòng lặp hiện tại */
     char    kill_reason[48];
     char    result[24];             /* mã kết quả của request đang xử lý, để ghi log */
 } client_t;
+
+/* v1.2: auto-bid chỉ nằm trong RAM, định nghĩa riêng trong autobid.c (không lưu xuống file) */
+typedef struct {
+    int     item_id;                /* 0 = ô trống */
+    char    user[MAX_USERNAME + 1];
+    money_t max;                    /* trần: luôn < buynow_price nếu món có mua ngay */
+    long    order;                  /* tăng dần theo lúc đặt, để phân xử khi hai trần bằng nhau */
+} autobid_t;
 
 /* Toàn bộ trạng thái server */
 extern user_t   users[MAX_USERS];   extern int n_users;
@@ -263,8 +289,8 @@ ts|item_id|username|amount|kind
 1760774010|2|dung|1000000|BUYNOW
 ```
 
-`kind` là `BID` hoặc `BUYNOW`. Chỉ ghi các lượt **hợp lệ**, tức là đã nhận
-`OK_BID` hoặc `OK_BUY_NOW`.
+`kind` là `BID`, `BUYNOW` hoặc (v1.2) `AUTO` cho lượt do auto-bid trả hộ. Chỉ ghi các lượt
+**hợp lệ**, tức là đã nhận `OK_BID` / `OK_BUY_NOW`, hoặc lượt trả hộ đã được phát `EVT_NEW_BID`.
 
 ---
 
@@ -373,7 +399,9 @@ kèm mã kết quả (`OK` hoặc mã lỗi); mọi sự kiện của phiên đ�
 gia hạn, bán, không bán, kết thúc); lỗi đọc ghi file; client bị đóng vì send
 buffer quá lớn.
 
-**Không ghi:** mật khẩu, nội dung chat.
+**Không ghi:** mật khẩu, nội dung chat. Lệnh `CHAT` chỉ ghi độ dài (`CHAT len=12`). Từ v1.2
+ghi thêm: `room=1 item=2 autobid set user=binh max=900000`, mỗi lượt trả hộ
+`room=1 item=2 autobid by=binh amount=560000`, và `autobid exhausted` khi bị vượt trần.
 
 ---
 
@@ -392,6 +420,8 @@ Dùng để tự kiểm tra khi viết code và viết test. Có thể viết m�
 8. Một username chỉ online trên **tối đa một** client.
 9. `client.room_id != 0` thì `client.username` khác rỗng.
 10. Chủ phòng không bao giờ là `leader` của món trong phòng mình.
+11. (v1.2) Mỗi cặp (user, item) có tối đa một auto-bid; món không còn `ACTIVE` thì không có
+    auto-bid nào; `max < buynow_price` nếu món có giá mua ngay; chủ phòng không có auto-bid.
 
 ---
 
@@ -440,6 +470,12 @@ class ItemOnFloor:         # từ EVT_ITEM_START, cập nhật bằng EVT_NEW_BI
 ---
 
 ## 11. Lịch sử thay đổi
+
+### v1.2 — 19/12/2026
+Đi cùng `PROTOCOL.md` v1.2. Mục 1: `EVENT_RING` 64 → 256, thêm hằng số chat và auto-bid.
+Mục 2: thêm `chat_msg_t`, `room_t` thêm `chat`/`chat_count`, `client_t` thêm `chat_ts`/`chat_idx`,
+thêm `autobid_t` (RAM). Mục 4: `bids.txt` có kind `AUTO`. Mục 8: log chat và auto-bid. Mục 9:
+bất biến 11. Không đổi format file nào trong `data/`.
 
 ### v1.1 — 30/11/2026
 Đi cùng `PROTOCOL.md` v1.1. Mục 1: thêm hằng số `EVENT_RING`, `ACK_TIMEOUT`,

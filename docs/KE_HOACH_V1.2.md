@@ -28,6 +28,17 @@ gửi bù (v1.1). Slide Checkpoint 2 hứa ba việc "Planned next": **Chat in t
 
 ---
 
+## 0.1 Chênh lệch giữa plan và code đã làm (đọc trước)
+
+- `NetworkMonitor` nằm ở `client/auction_client/netmonitor.py` (thuần Python, test được) và
+  `ToastHost` ở `toasts.py`, thay vì cùng một file `alerts.py`: file có `import PySide6` thì
+  không import được khi test không có GUI.
+- `--fake-delay-ms` chỉ làm chậm **request** (kể cả PING), không làm chậm `ACK`. Nhờ vậy trễ
+  ≥ 3000 ms không khiến server đóng kết nối vì thiếu ACK.
+- Luật hòa trần của auto-bid: người đang dẫn thắng (đã đối chiếu với mô phỏng từng bước
+  +10.000 trên 200.000 ca ngẫu nhiên; chỉ lệch ở 3 ca hòa ba người cùng trần).
+- Không làm `check_invariants()` (mục 4.5, "nên"): để dành khi có thời gian.
+
 ## 1. Dựng môi trường (làm một lần)
 
 Máy Windows hiện **chưa có WSL và chưa có Python** (lệnh `python` chỉ là stub của Store).

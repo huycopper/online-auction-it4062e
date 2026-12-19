@@ -20,8 +20,10 @@ from PySide6.QtCore import QThread, Signal
 
 from . import protocol
 
-PING_INTERVAL = 10       # giây
+PING_INTERVAL = 10       # giây, khi ở sảnh
+PING_IN_ROOM = 5         # giây, khi đang ở trong phòng: RTT mới thì cảnh báo mạng trễ mới đúng
 RESPONSE_TIMEOUT = 10    # không có response trong ngần này thì coi kết nối đã chết
+STALL_WARN = 3.0         # request treo quá ngần này thì báo "server chưa phản hồi" (một lần)
 RECONNECT_DELAY = 2
 
 
@@ -31,6 +33,8 @@ class NetThread(QThread):
     response = Signal(int, list)      # req_id, các dòng response (list[list[str]])
     event = Signal(list)              # một event đã được áp dụng
     rtt_changed = Signal(float)       # giây
+    stalled = Signal(float)           # một request đã chờ response quá STALL_WARN giây
+    link_issue = Signal(str)          # "duplicate" hoặc "gap": server đang gửi lại event (mất gói)
 
     def __init__(self, host: str, port: int) -> None:
         super().__init__()
@@ -44,6 +48,9 @@ class NetThread(QThread):
         self.room_id = 0
         self.last_seq = 0
         self.rtt = 0.0
+        # Chỉ để demo (--fake-delay-ms): mỗi request bị giữ lại ngần này giây trong luồng mạng
+        # trước khi gửi, giả làm đường truyền chậm. ACK không bị làm chậm.
+        self.fake_delay = 0.0
         self._join_last = 0
         self._resume = (0, 0, None)   # (room_id, last_seq, epoch) lúc mất kết nối
 
@@ -103,8 +110,10 @@ class NetThread(QThread):
         last_send = time.monotonic()
         self._inflight_ids: list[int] = []
 
-        def send(fields: list[str]) -> None:
+        def send(fields: list[str], slow: bool = True) -> None:
             nonlocal last_send
+            if slow and self.fake_delay > 0:
+                time.sleep(self.fake_delay)         # luồng mạng, không bao giờ là luồng GUI
             sock.sendall(protocol.build(fields))
             last_send = time.monotonic()
 
@@ -117,17 +126,24 @@ class NetThread(QThread):
                     try:
                         item = self._outbox.get_nowait()
                     except queue.Empty:
-                        if now - last_send >= PING_INTERVAL:
+                        interval = PING_IN_ROOM if self.room_id else PING_INTERVAL
+                        if now - last_send >= interval:
                             item = (0, ["PING"])          # req_id 0: của luồng mạng, không báo GUI
                     if item is not None:
                         req_id, fields = item
                         if fields[0] == "JOIN_ROOM":
                             self._join_last = int(fields[2])
+                        sent_at = time.monotonic()        # trước khi gửi: RTT gồm cả độ trễ giả lập
                         send(fields)
-                        inflight = {"id": req_id, "sent": time.monotonic(), "lines": []}
+                        inflight = {"id": req_id, "sent": sent_at, "lines": [], "stalled": False}
                         self._inflight_ids = [req_id] if req_id else []
-                elif now - inflight["sent"] > RESPONSE_TIMEOUT:
-                    return "Server không trả lời"
+                else:
+                    waited = now - inflight["sent"]
+                    if waited > RESPONSE_TIMEOUT:
+                        return "Server không trả lời"
+                    if waited > STALL_WARN and not inflight["stalled"]:
+                        inflight["stalled"] = True
+                        self.stalled.emit(waited)
 
                 try:
                     chunk = sock.recv(65536)
@@ -155,7 +171,7 @@ class NetThread(QThread):
                             inflight = None
                             self._inflight_ids = []
                 if need_ack and self.room_id:
-                    send(["ACK", self.room_id, self.last_seq])
+                    send(["ACK", self.room_id, self.last_seq], slow=False)
         except OSError as e:
             return f"Lỗi mạng: {e.strerror or e}"
         return "Đã dừng"
@@ -194,6 +210,9 @@ class NetThread(QThread):
         if seq == self.last_seq + 1:
             self.last_seq = seq
             self.event.emit(f)
-        # seq <= last_seq: bản trùng do server gửi lại. seq > last_seq + 1: hụt số,
-        # server sẽ gửi lại từ last_seq + 1. Cả hai trường hợp chỉ cần ACK lại số cuối.
+        else:
+            # seq <= last_seq: bản trùng do server gửi lại. seq > last_seq + 1: hụt số,
+            # server sẽ gửi lại từ last_seq + 1. Cả hai trường hợp chỉ cần ACK lại số cuối,
+            # và là dấu hiệu mạng đang mất gói (cảnh báo mạng trễ).
+            self.link_issue.emit("duplicate" if seq <= self.last_seq else "gap")
         return True

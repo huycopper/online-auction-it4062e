@@ -54,12 +54,17 @@ server/src/
   auction.c    START_AUCTION, BID, BUY_NOW, đồng hồ 30 giây        Huy
   event.c      v1.1: ev_seq, ring buffer, ACK, gửi lại, gửi bù     Huy
   storage.c    đọc ghi data/, ghi .tmp rồi rename()                Huy
+  autobid.c    v1.2: AUTO_BID, trả hộ, nén chuỗi trả giá qua lại   Huy
+  chat.c       v1.2: CHAT, giới hạn tốc độ, lịch sử 20 tin         Hòa
   lobby.c      CREATE_ROOM, LIST_ROOMS                             Hòa
   item.c       ADD_ITEM, DEL_ITEM, LIST_ITEMS                      Hòa
 
 client/auction_client/                                             Hòa
   protocol.py  escape, tách, ghép dòng: giống hệt proto.c
-  net.py       QThread mạng: request lần lượt, ACK, PING, kết nối lại
+  net.py       QThread mạng: request lần lượt, ACK, PING, kết nối lại, phát tín hiệu
+               request treo / event bị gửi lại, --fake-delay-ms để demo
+  netmonitor.py  v1.2: quyết định khi nào báo mạng trễ (thuần Python, có unit test)
+  toasts.py    v1.2: thông báo nổi không modal ở góc cửa sổ
   models.py    RoomInfo, ItemOnFloor, đổi mã lỗi sang tiếng Việt
   main_window.py  giữ NetThread, chuyển màn hình, tự đăng nhập lại
   login_page.py, lobby_page.py, room_page.py   ba màn hình
@@ -140,8 +145,10 @@ client phải tự nối lại, vào lại phòng, giá hiện đúng.
 
 | Việc | Người làm | Ghi chú |
 |---|---|---|
-| Chat trong phòng | Hòa | `PROTOCOL.md` mục 10, v1.2. `EVT_CHAT` sẽ là event của phòng, có `ev_seq` |
-| Auto-bid | Huy | v1.2, còn phải chốt luật |
+| ~~Chat trong phòng~~ | Hòa | Xong ở v1.2: `chat.c`, khung chat trong `room_page.py`. Đọc `PROTOCOL.md` mục 10.1 |
+| ~~Auto-bid~~ | Huy | Xong ở v1.2: `autobid.c`. Phải tự giải thích được thuật toán nén chuỗi trả giá (`autobid_resolve`, `PROTOCOL.md` mục 10.2 luật 4) |
+| ~~Nút làm mới thời gian~~ | Hòa, Huy | Xong ở v1.2: `TIME_LEFT` (`auction.c`) và `refresh_time()` (`room_page.py`) |
+| ~~Cảnh báo mạng trễ~~ | Hòa | Xong ở v1.2: `netmonitor.py`, `toasts.py`. Test: `tests/test_client_logic.py` |
 | Tìm theo khung giờ | Minh | P14: chốt một cách hiểu trong `PROTOCOL.md` mục 14 trước |
 | Hạn chót đấu giá dùng `CLOCK_MONOTONIC` | Huy | Để chỉnh giờ hệ thống không làm đồng hồ nhảy |
 | Cảnh báo bằng âm thanh khi còn 30 giây | Hòa | Chỉ phía client |

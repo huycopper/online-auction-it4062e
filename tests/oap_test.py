@@ -207,6 +207,171 @@ def passed(what: str) -> None:
     print(f"  PASS {what}", flush=True)
 
 
+def drain(*conns: Conn) -> None:
+    """Bỏ mọi event còn tồn trong hàng đợi của các kết nối (để test sau không bị nhiễu)."""
+    for conn in conns:
+        while True:
+            try:
+                f = conn._line(0.4)
+            except ConnectionError:
+                break
+            if f is None:
+                break
+        conn.events.clear()
+
+
+def next_bids(conn: Conn, n: int) -> list[tuple[str, str]]:
+    """n event EVT_NEW_BID kế tiếp, dạng (giá, người trả)."""
+    return [(e[4], e[5]) for e in (conn.event("EVT_NEW_BID") for _ in range(n))]
+
+
+def run_v12(server: Server, slow: bool) -> None:
+    """TIME_LEFT, CHAT, AUTO_BID (PROTOCOL.md v1.2 mục 7, 10)."""
+    P = server.port
+    e1, e2, e3, e4 = (Conn(P, f"e{i}") for i in range(1, 5))
+    for i, conn in enumerate((e1, e2, e3, e4), 1):
+        conn.ok(f"REGISTER|e{i}|pw")
+        conn.ok(f"LOGIN|e{i}|pw")
+
+    section("v1.2: CHAT (mục 10)")
+    e1.err("TIME_LEFT", "E_NOT_IN_ROOM")
+    room = int(e1.ok("CREATE_ROOM|Phong v12")[1])
+    e1.err("TIME_LEFT", "E_ROOM_STATE")
+    e1.err("CHAT", "E_SYNTAX")
+    e2.err("CHAT|", "E_INVALID")                       # E_INVALID đứng trước E_NOT_IN_ROOM
+    e2.err("CHAT|hello", "E_NOT_IN_ROOM")
+    e1.err("CHAT|   ", "E_INVALID")
+    e1.err("CHAT|" + "a" * 501, "E_INVALID")
+    e1.err("CHAT|co\x01dieu khien", "E_INVALID")
+    assert e1.ok("CHAT|xin chao\\pmoi nguoi") == ["OK_CHAT"]
+    ev = e1.event("EVT_CHAT")                          # người gửi cũng nhận, có ev_seq
+    assert ev[1] == "1" and ev[2:4] == [str(room), "e1"] and ev[5] == "xin chao|moi nguoi", ev
+    assert int(ev[4]) > 0
+    j = e2.ok(f"JOIN_ROOM|{room}|0")
+    assert j[7] == "0", j
+    hist = e2.event("EVT_CHAT")                        # lịch sử gửi riêng, ev_seq = 0
+    assert hist[1] == "0" and hist[3] == "e1" and hist[5] == "xin chao|moi nguoi", hist
+    e2.event("EVT_USER_JOINED")
+    e1.event("EVT_USER_JOINED")
+    passed("CHAT: mọi mã lỗi, \\p trong nội dung, EVT_CHAT có ev_seq, người vào sau nhận lịch sử ev_seq=0")
+
+    for k in range(5):
+        e2.ok(f"CHAT|tin so {k}")
+    e2.err("CHAT|tin thu sau", "E_RATE_LIMIT")
+    passed("CHAT: 5 tin trong 10 giây, tin thứ 6 bị E_RATE_LIMIT")
+
+    log = open(os.path.join(server.data, "server.log"), encoding="utf-8").read()
+    assert "xin chao" not in log and "tin so" not in log, "chat content must not be logged"
+    assert "CHAT len=" in log, "CHAT must be logged with its length"
+    passed("server.log ghi CHAT len=..., không ghi nội dung chat")
+
+    j = e3.ok(f"JOIN_ROOM|{room}|0")
+    e3.event("EVT_USER_JOINED")
+    time.sleep(0.4)
+    last = e3.last_seq
+    e3.sock.shutdown(socket.SHUT_RDWR)                 # e3 rớt mạng
+    e3.sock.close()
+    e1.event("EVT_USER_LEFT")
+    e1.ok("CHAT|tin e3 bi lo")
+    e3 = Conn(P, "e3")
+    e3.ok("LOGIN|e3|pw")
+    e3.last_seq = last
+    j = e3.ok(f"JOIN_ROOM|{room}|{last}")
+    assert j[7] == "1", j
+    lost = e3.event("EVT_CHAT")
+    assert lost[1] != "0" and lost[3] == "e1" and lost[5] == "tin e3 bi lo", lost
+    passed("rớt mạng rồi vào lại: tin chat lỡ được gửi bù với số thật, không phải bản ev_seq=0")
+
+    e4.ok(f"JOIN_ROOM|{room}|0")
+    drain(e1, e2, e3, e4)
+
+    section("v1.2: TIME_LEFT và AUTO_BID (mục 7, 10)")
+    item = int(e1.ok(f"ADD_ITEM|{room}|Tranh v12|son dau|500000|3000000|120")[1])
+    e1.ok(f"START_AUCTION|{room}")
+    drain(e1, e2, e3, e4)
+    r = e2.ok("TIME_LEFT")
+    assert r[:3] == ["OK_TIME_LEFT", str(room), str(item)] and r[3] in ("119", "120"), r
+    assert 118000 < int(r[4]) <= 120000 and r[5:] == ["500000", "-"], r
+    passed("TIME_LEFT: số giây, mili giây, giá và người dẫn")
+
+    e1.err(f"AUTO_BID|{item}|600000", "E_PERMISSION")
+    e2.err(f"AUTO_BID|{item}|505000", "E_BID_TOO_LOW")
+    e2.err(f"AUTO_BID|{item}|3000000", "E_AUTO_MAX")
+    e2.err("AUTO_BID|999|600000", "E_ITEM_CLOSED")
+    e2.err("AUTO_BID|x|600000", "E_INVALID")
+    e2.err(f"AUTO_BID_CANCEL|{item}", "E_NOT_FOUND")
+    passed("AUTO_BID: E_PERMISSION, E_BID_TOO_LOW, E_AUTO_MAX, E_ITEM_CLOSED, E_INVALID, E_NOT_FOUND")
+
+    assert e2.ok(f"AUTO_BID|{item}|600000") == ["OK_AUTO_BID", str(item), "600000"]
+    assert next_bids(e4, 1) == [("510000", "e2")]
+    assert e3.ok(f"BID|{item}|550000") == ["OK_BID", str(item), "550000"]
+    assert next_bids(e4, 2) == [("550000", "e3"), ("560000", "e2")]
+    passed("auto-bid trả hộ ngay giá khởi điểm + 10000, rồi đáp trả lượt giá tay (OK_BID đi trước)")
+
+    assert e3.ok(f"AUTO_BID|{item}|650000") == ["OK_AUTO_BID", str(item), "650000"]
+    assert next_bids(e4, 1) == [("610000", "e3")]      # chỉ MỘT lượt, không phải 5 lượt +10000
+    assert e2.ok(f"AUTO_BID_STATUS|{item}") == ["OK_AUTO_BID_STATUS", str(item), "0"]
+    passed("hai auto-bid đấu nhau: nén thành một lượt 610000, auto-bid bị vượt trần tự xóa")
+
+    assert e4.ok(f"AUTO_BID|{item}|640000")[0] == "OK_AUTO_BID"
+    assert next_bids(e4, 2) == [("640000", "e4"), ("650000", "e3")]
+    assert e3.ok(f"AUTO_BID_STATUS|{item}")[2] == "650000"
+    e4.err(f"AUTO_BID_CANCEL|{item}", "E_NOT_FOUND")  # đã tự xóa vì bị vượt
+    assert e3.ok(f"AUTO_BID_CANCEL|{item}") == ["OK_AUTO_BID_CANCEL", str(item)]
+    passed("người thách đấu thua trần: hai lượt (e4 rồi e3 thắng 650000), STATUS và CANCEL đúng")
+
+    assert e2.ok(f"BUY_NOW|{item}") == ["OK_BUY_NOW", str(item), "3000000"]
+    sold = e4.event("EVT_ITEM_SOLD")
+    assert sold[3:] == [str(item), "3000000", "e2", "BUYNOW"], sold
+    bids = open(os.path.join(server.data, "bids.txt"), encoding="utf-8").read().splitlines()
+    autos = [b.split("|")[2:4] for b in bids if b.endswith("|AUTO")]
+    assert autos == [["e2", "510000"], ["e2", "560000"], ["e3", "610000"], ["e4", "640000"],
+                     ["e3", "650000"]], autos
+    rows = e3.req("HISTORY")
+    assert any(row[3] == str(item) for row in rows[1:-1]), rows
+    passed("bids.txt ghi các lượt kind AUTO, HISTORY tính auto-bid là có tham gia")
+
+    drain(e1, e2, e3, e4)
+    for conn in (e1, e2, e3, e4):
+        conn.ok("LEAVE_ROOM")
+    room2 = int(e1.ok("CREATE_ROOM|Phong v12 b")[1])
+    item2 = int(e1.ok(f"ADD_ITEM|{room2}|Dong ho v12|co|100000|0|60")[1])
+    for conn in (e2, e3, e4):
+        conn.ok(f"JOIN_ROOM|{room2}|0")
+    e1.ok(f"START_AUCTION|{room2}")
+    drain(e1, e2, e3, e4)
+
+    assert e2.ok(f"AUTO_BID|{item2}|300000")[0] == "OK_AUTO_BID"
+    assert next_bids(e3, 1) == [("110000", "e2")]
+    e2.ok("LEAVE_ROOM")                                # rời phòng có chủ ý thì hủy auto-bid
+    e2.ok(f"JOIN_ROOM|{room2}|0")
+    assert e2.ok(f"AUTO_BID_STATUS|{item2}")[2] == "0"
+    drain(e2, e3, e4)
+    assert e3.ok(f"BID|{item2}|120000")[0] == "OK_BID"
+    assert next_bids(e4, 1) == [("120000", "e3")]      # không có ai trả hộ
+    drain(e3)                                          # bỏ bản EVT_NEW_BID của chính e3
+    passed("LEAVE_ROOM hủy auto-bid")
+
+    assert e4.ok(f"AUTO_BID|{item2}|400000")[0] == "OK_AUTO_BID"
+    assert next_bids(e3, 1) == [("130000", "e4")]
+    e4.sock.shutdown(socket.SHUT_RDWR)                 # mất kết nối, không LEAVE_ROOM
+    e4.sock.close()
+    e3.err(f"BID|{item2}|120000", "E_BID_TOO_LOW")
+    assert e3.ok(f"BID|{item2}|140000")[0] == "OK_BID"
+    assert next_bids(e3, 2) == [("140000", "e3"), ("150000", "e4")]
+    passed("mất kết nối không hủy auto-bid: e4 vẫn được trả hộ 150000")
+
+    if slow:
+        section("v1.2: auto-bid + gia hạn 30 giây (--slow)")
+        drain(e1, e3)
+        e3.event("EVT_TIME_WARNING", timeout=65)
+        assert e3.ok(f"BID|{item2}|160000")[0] == "OK_BID"
+        assert next_bids(e3, 2) == [("160000", "e3"), ("170000", "e4")]
+        e3.event("EVT_TIME_EXTENDED")
+        e3.event("EVT_TIME_EXTENDED")
+        passed("lượt trả hộ trong 30 giây cuối cũng gia hạn đồng hồ")
+
+
 def run(server: Server, slow: bool) -> None:
     P = server.port
 
@@ -402,6 +567,8 @@ def run(server: Server, slow: bool) -> None:
         assert sold[5:] == ["binh", "AUCTION"], sold
         assert not any(e[0] == "EVT_TIME_WARNING" for e in b.events), b.events
         passed("cảnh báo lúc còn 30 giây, gia hạn khi trả giá, không cảnh báo lần hai, bán khi hết giờ")
+
+    run_v12(server, slow)
 
     section("Tắt server và bật lại (mục 11)")
     server.stop()
