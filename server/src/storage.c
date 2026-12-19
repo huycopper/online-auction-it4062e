@@ -99,6 +99,9 @@ static int load_room(char **f, int nf)
     int status;
 
     (void)nf;
+    if (n_rooms >= MAX_ROOMS)
+        return -1;
+    memset(r, 0, sizeof *r);
     status = room_status_parse(f[3]);
     if (n_rooms >= MAX_ROOMS || status < 0 || proto_parse_int(f[0], 1, 2147483647, &r->id) < 0
         || strlen(f[1]) < 1 || strlen(f[1]) > MAX_NAME || strlen(f[2]) > MAX_USERNAME

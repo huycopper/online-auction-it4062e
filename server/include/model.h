@@ -36,11 +36,18 @@
 #define OUT_BUF_LIMIT  (1 << 20) /* 1 MB */
 
 /* v1.1: bảo đảm nhận event (PROTOCOL.md mục 8, 11) */
-#define EVENT_RING          64
+#define EVENT_RING          256
 #define ACK_TIMEOUT         3
 #define MAX_RETRIES         3
 #define IDLE_TIMEOUT        30
 #define CLOSE_FLUSH_TIMEOUT 2
+
+/* v1.2: chat và auto-bid (PROTOCOL.md mục 10) */
+#define MAX_CHAT       500      /* byte */
+#define CHAT_HISTORY   20       /* số tin gần nhất mỗi phòng giữ để gửi cho người vào sau */
+#define CHAT_BURST     5        /* tối đa ngần này tin ... */
+#define CHAT_WINDOW    10       /* ... trong ngần này giây, mỗi kết nối */
+#define MAX_AUTOBIDS   2000
 
 typedef long long money_t;      /* VND, 64 bit */
 
@@ -63,6 +70,13 @@ typedef struct {
     char *line;                     /* dòng đã escape, chưa có <seconds_left> và '\n' */
 } event_t;
 
+/* Một tin chat giữ lại để gửi cho người vào phòng sau (v1.2) */
+typedef struct {
+    char   user[MAX_USERNAME + 1];
+    time_t ts;
+    char   text[MAX_CHAT + 1];
+} chat_msg_t;
+
 typedef struct {
     int           id;               /* bắt đầu từ 1 */
     char          name[MAX_NAME + 1];
@@ -72,6 +86,8 @@ typedef struct {
     int           active_item;      /* RAM: item_id đang đấu, 0 nếu không có */
     int           ev_seq;           /* RAM, v1.1: số event mới nhất của phòng */
     event_t       ring[EVENT_RING]; /* RAM, v1.1: event số k nằm ở ring[k % EVENT_RING] */
+    chat_msg_t    chat[CHAT_HISTORY]; /* RAM, v1.2: tin k nằm ở chat[k % CHAT_HISTORY] */
+    int           chat_count;       /* RAM, v1.2: tổng số tin đã nhận */
 } room_t;
 
 typedef struct {
@@ -108,6 +124,8 @@ typedef struct {
     time_t  last_rx;                /* lần cuối nhận được byte nào đó */
     int     closing;                /* đang đóng: chờ gửi hết send buffer */
     time_t  close_at;
+    time_t  chat_ts[CHAT_BURST];    /* v1.2: giờ của CHAT_BURST tin gần nhất, vòng tròn */
+    int     chat_idx;
     int     kill;                   /* đóng ở cuối vòng lặp hiện tại */
     char    kill_reason[48];
     char    result[24];             /* mã kết quả của request đang xử lý, để ghi log */

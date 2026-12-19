@@ -5,6 +5,8 @@
 
 #include "auction.h"
 #include "auth.h"
+#include "autobid.h"
+#include "chat.h"
 #include "event.h"
 #include "item.h"
 #include "lobby.h"
@@ -46,6 +48,12 @@ static const struct {
     { "START_AUCTION", 2, 1, auction_cmd_start },
     { "BID",           3, 1, auction_cmd_bid },
     { "BUY_NOW",       2, 1, auction_cmd_buy_now },
+    /* v1.2 */
+    { "TIME_LEFT",       1, 1, auction_cmd_time_left },
+    { "CHAT",            2, 1, chat_cmd_send },
+    { "AUTO_BID",        3, 1, autobid_cmd_set },
+    { "AUTO_BID_CANCEL", 2, 1, autobid_cmd_cancel },
+    { "AUTO_BID_STATUS", 2, 1, autobid_cmd_status },
     { "SEARCH_ITEMS",  2, 1, search_cmd_items },
     { "HISTORY",       1, 1, search_cmd_history },
     { "ROOM_RESULT",   2, 1, search_cmd_room_result },
@@ -75,6 +83,10 @@ static void summary(char *out, size_t cap, char **f, int nf)
     int last = nf, i;
 
     out[0] = '\0';
+    if (strcmp(f[0], "CHAT") == 0) {    /* không ghi nội dung chat vào log (DATA_MODEL.md mục 8) */
+        snprintf(out, cap, " len=%zu", nf > 1 ? strlen(f[1]) : (size_t)0);
+        return;
+    }
     if (strcmp(f[0], "REGISTER") == 0 || strcmp(f[0], "LOGIN") == 0)
         last = nf > 2 ? 2 : nf;
     for (i = 1; i < last && len < cap; i++)

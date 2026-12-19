@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "autobid.h"
 #include "dispatch.h"
 #include "event.h"
 #include "item.h"
@@ -94,6 +95,7 @@ static void close_item(int ri, int ii, time_t now)
 
     it->ended_at = now;
     r->active_item = 0;
+    autobid_clear_item(it->id);
     if (it->leader[0]) {
         it->status = ITEM_SOLD;
         it->reason = REASON_AUCTION;
@@ -131,6 +133,7 @@ static void sell_now(int ci, int ri, int ii, time_t now)
     it->reason = REASON_BUYNOW;
     it->ended_at = now;
     r->active_item = 0;
+    autobid_clear_item(it->id);
     storage_append_bid(now, it->id, me, it->price, "BUYNOW");
     storage_save_items();
     log_info("room=%d item=%d sold price=%lld winner=%s reason=BUYNOW", r->id, it->id, it->price, me);
@@ -153,7 +156,7 @@ static void sell_now(int ci, int ri, int ii, time_t now)
  * Kiểm tra chung của BID và BUY_NOW: E_NOT_IN_ROOM → E_ROOM_STATE → E_ITEM_CLOSED.
  * Trả chỉ số món đang đấu, hoặc -1 sau khi đã trả lỗi.
  */
-static int floor_item(int ci, int item_id, int *ri_out, time_t now)
+int auction_floor_item(int ci, int item_id, int *ri_out, time_t now)
 {
     const client_t *c = &clients[ci];
     int ri, ii;
@@ -222,10 +225,41 @@ void auction_cmd_start(int ci, char **f, int nf)
     start_next(ri, time(NULL));
 }
 
+/* Đặt giá mới (tay hoặc auto-bid): chốt trước (RAM, bids.txt), báo sau (event) */
+void auction_apply_bid(int ri, int ii, const char *user, money_t amount, time_t now,
+                       const char *kind)
+{
+    item_t *it = &items[ii];
+    int extended = 0;
+    line_t l;
+
+    it->price = amount;
+    snprintf(it->leader, sizeof it->leader, "%s", user);
+    storage_append_bid(now, it->id, user, amount, kind);
+    if (it->deadline - now <= EXTEND_SECONDS) {
+        it->deadline = now + EXTEND_SECONDS;
+        it->warned = 1;                 /* P5: không gửi lại EVT_TIME_WARNING */
+        extended = 1;
+    }
+
+    event_begin(&l, ri, "EVT_NEW_BID");
+    line_int(&l, it->id);
+    line_int(&l, amount);
+    line_str(&l, user);
+    event_commit(ri, &l, it->id, 1);
+    if (extended) {
+        log_info("room=%d item=%d extended seconds_left=%d by=%s", rooms[ri].id, it->id,
+                 EXTEND_SECONDS, user);
+        event_begin(&l, ri, "EVT_TIME_EXTENDED");
+        line_int(&l, it->id);
+        event_commit(ri, &l, it->id, 1);
+    }
+}
+
 void auction_cmd_bid(int ci, char **f, int nf)
 {
     const char *me = clients[ci].username;
-    int item_id, ri = -1, ii, extended = 0;
+    int item_id, ri = -1, ii;
     money_t amount;
     time_t now = time(NULL);
     item_t *it;
@@ -237,7 +271,7 @@ void auction_cmd_bid(int ci, char **f, int nf)
         reply_err(ci, "E_INVALID", "item_id must be a number, amount must be 1..10^12");
         return;
     }
-    ii = floor_item(ci, item_id, &ri, now);
+    ii = auction_floor_item(ci, item_id, &ri, now);
     if (ii < 0)
         return;
     it = &items[ii];
@@ -261,32 +295,13 @@ void auction_cmd_bid(int ci, char **f, int nf)
         return;
     }
 
-    it->price = amount;
-    snprintf(it->leader, sizeof it->leader, "%s", me);
-    storage_append_bid(now, it->id, me, amount, "BID");
-    if (it->deadline - now <= EXTEND_SECONDS) {
-        it->deadline = now + EXTEND_SECONDS;
-        it->warned = 1;                 /* P5: không gửi lại EVT_TIME_WARNING */
-        extended = 1;
-    }
-
-    line_begin(&l, "OK_BID");
+    line_begin(&l, "OK_BID");           /* response đi trước event (P6) */
     line_int(&l, it->id);
     line_int(&l, amount);
     reply(ci, &l);
 
-    event_begin(&l, ri, "EVT_NEW_BID");
-    line_int(&l, it->id);
-    line_int(&l, amount);
-    line_str(&l, me);
-    event_commit(ri, &l, it->id, 1);
-    if (extended) {
-        log_info("room=%d item=%d extended seconds_left=%d by=%s", rooms[ri].id, it->id,
-                 EXTEND_SECONDS, me);
-        event_begin(&l, ri, "EVT_TIME_EXTENDED");
-        line_int(&l, it->id);
-        event_commit(ri, &l, it->id, 1);
-    }
+    auction_apply_bid(ri, ii, me, amount, now, "BID");
+    autobid_resolve(ri, ii, now);       /* v1.2: auto-bid của người khác trả hộ ngay */
 }
 
 void auction_cmd_buy_now(int ci, char **f, int nf)
@@ -300,7 +315,7 @@ void auction_cmd_buy_now(int ci, char **f, int nf)
         reply_err(ci, "E_INVALID", "item_id must be a number");
         return;
     }
-    ii = floor_item(ci, item_id, &ri, now);
+    ii = auction_floor_item(ci, item_id, &ri, now);
     if (ii < 0)
         return;
     it = &items[ii];
@@ -313,6 +328,45 @@ void auction_cmd_buy_now(int ci, char **f, int nf)
         return;
     }
     sell_now(ci, ri, ii, now);
+}
+
+/* TIME_LEFT (v1.2): client bấm "Làm mới" để lấy số giây còn lại theo đồng hồ server */
+void auction_cmd_time_left(int ci, char **f, int nf)
+{
+    struct timespec ts;
+    long long now_ms, left_ms;
+    const item_t *it;
+    int ri, ii;
+    line_t l;
+
+    (void)f;
+    (void)nf;
+    if (!clients[ci].room_id) {
+        reply_err(ci, "E_NOT_IN_ROOM", "You are not in a room");
+        return;
+    }
+    ri = room_find(clients[ci].room_id);
+    ii = ri >= 0 ? item_find(rooms[ri].active_item) : -1;
+    if (ri < 0 || rooms[ri].status != ROOM_RUNNING || ii < 0 || items[ii].status != ITEM_ACTIVE) {
+        reply_err(ci, "E_ROOM_STATE", "Auction is not running");
+        return;
+    }
+    it = &items[ii];
+    /* Không đóng món ở đây dù đã quá giờ: trả 0, auction_tick() ngay sau đó sẽ chốt */
+    clock_gettime(CLOCK_REALTIME, &ts);
+    now_ms = (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    left_ms = (long long)it->deadline * 1000 - now_ms;
+    if (left_ms < 0)
+        left_ms = 0;
+
+    line_begin(&l, "OK_TIME_LEFT");
+    line_int(&l, rooms[ri].id);
+    line_int(&l, it->id);
+    line_int(&l, auction_seconds_left(it->id, (time_t)(now_ms / 1000)));
+    line_int(&l, left_ms);
+    line_int(&l, it->price);
+    line_str(&l, it->leader[0] ? it->leader : "-");
+    reply(ci, &l);
 }
 
 void auction_tick(time_t now)

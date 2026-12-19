@@ -4,6 +4,8 @@
 #include <string.h>
 
 #include "auction.h"
+#include "autobid.h"
+#include "chat.h"
 #include "dispatch.h"
 #include "event.h"
 #include "net.h"
@@ -98,10 +100,13 @@ void room_cmd_join(int ci, char **f, int nf)
     line_int(&l, replay);
     reply(ci, &l);
 
-    if (replay)
-        event_send_range(ci, ri, last + 1, r->ev_seq);
-    else if (r->status == ROOM_RUNNING && r->active_item)
-        auction_send_snapshot(ci, ri);
+    if (replay) {
+        event_send_range(ci, ri, last + 1, r->ev_seq);      /* tin chat lỡ nằm trong phần này */
+    } else {
+        if (r->status == ROOM_RUNNING && r->active_item)
+            auction_send_snapshot(ci, ri);
+        chat_send_history(ci, ri);                          /* v1.2: 20 tin gần nhất, ev_seq = 0 */
+    }
 
     /* Gửi cho cả phòng, kể cả người vừa vào, để dãy số không bị hở */
     event_begin(&l, ri, "EVT_USER_JOINED");
@@ -122,5 +127,7 @@ void room_cmd_leave(int ci, char **f, int nf)
     }
     line_begin(&l, "OK_LEFT");
     reply(ci, &l);
+    /* v1.2: rời phòng có chủ ý thì hủy auto-bid. Mất kết nối hay LOGOUT thì không. */
+    autobid_clear_user_room(clients[ci].username, clients[ci].room_id);
     room_leave(ci);
 }
