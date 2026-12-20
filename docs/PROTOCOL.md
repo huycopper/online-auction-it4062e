@@ -10,9 +10,10 @@ Built directly on raw TCP sockets. No third-party socket library is used.
 > format message nào của v1.1: chat trong phòng, auto-bid, `TIME_LEFT` (nút làm mới thời gian)
 > (mục 7, 10). Bản chốt trước là v1.1 (30/11/2026): cơ chế bảo đảm mọi thành viên nhận được
 > event và gửi lại khi mất (mục 8, 11). Các thay đổi xem mục 15.
-> Dữ liệu và lưu trữ phía server: xem `DATA_MODEL.md` (chưa cập nhật theo v1.1).
+> Dữ liệu và lưu trữ phía server: xem `DATA_MODEL.md` v1.2.1. Mô hình hoạt động của các chức
+> năng v1.2 và v1.2.1 (vì sao thiết kế như vậy): xem `THIET_KE_V1.2.md`.
 > Bản v0.1 nằm trong commit đầu tiên của repo (`git log -- docs/PROTOCOL.md`). Các thay đổi so với v0.1 xem mục 15.
-> Mã `P1`…`P17` trong tài liệu này trỏ tới trang rà soát v0.1.
+> Mã `P1`…`P17` là các điểm nhóm sửa khi chốt v1.0 từ bản nháp v0.1 (mục 15).
 
 ---
 
@@ -973,7 +974,7 @@ Dòng số 45 có `seconds_left = 97` vì server tính lại theo đồng hồ l
 | Mua ngay | 1 | `BUY_NOW` |
 | Ghi log | 1 | `server.log` |
 | Cảnh báo 30s + gia hạn | 2 | `EVT_TIME_WARNING` `EVT_TIME_EXTENDED` |
-| Nâng cao | 2-10 | mục 9, 10 (chat, auto-bid, `TIME_LEFT`, cảnh báo mạng trễ); bảo đảm nhận event (`ACK`, gửi lại, gửi bù) ở mục 8, 11 |
+| Nâng cao | 2-10 | mục 9 (tìm kiếm, lịch sử), 10 (chat, auto-bid, `TIME_LEFT`, cảnh báo mạng trễ); bảo đảm nhận event (`ACK`, gửi lại, gửi bù) ở mục 8, 11; hạn chót công bằng mục 7; `CLOSE_ROOM` mục 5; chống lạm dụng mục 4, 5, 11 |
 | GUI | 3 | client |
 
 ---
@@ -982,12 +983,13 @@ Dòng số 45 có `seconds_left = 97` vì server tính lại theo đồng hồ l
 
 | Mục | Nội dung | Khi nào chốt |
 |---|---|---|
-| P14 | Đề bài yêu cầu "search by time slot". Phương án A: thêm giờ bắt đầu dự kiến cho phòng (`CREATE_ROOM|name|start_at`) và tìm theo khoảng giờ. Phương án B: tìm theo khoảng thời gian món đã được đấu (`ended_at`). | Hỏi thầy ở Checkpoint 1 |
-| P16 | Đã chọn `crypt()` có sẵn của hệ thống (`DATA_MODEL.md` mục 7). Cần thầy xác nhận được phép dùng | Hỏi thầy ở Checkpoint 1 |
+| P14 | Đề bài yêu cầu "search by time slot". Phương án A: thêm giờ bắt đầu dự kiến cho phòng (`CREATE_ROOM|name|start_at`) và tìm theo khoảng giờ. Phương án B: tìm theo khoảng thời gian món đã được đấu (`ended_at`). Hiện `SEARCH_ITEMS` mới tìm theo từ khóa | Việc tiếp theo |
+| — | Thống kê trong `HISTORY` (số phiên tham gia, số món thắng, tổng tiền) | Việc tiếp theo |
+| P16 | Đã chọn `crypt()` có sẵn của hệ thống (`DATA_MODEL.md` mục 7). Không phải thư viện socket nên không vi phạm Lec00 | Đã dùng từ v1.0 |
 | — | ~~Luật chi tiết của chat và auto-bid~~ | Đã chốt ở v1.2 (mục 10) |
 | — | ~~`EVT_OUTBID`~~ | Đã chốt ở v1.2: chọn phương án B, bỏ event này, client tự suy ra từ `EVT_NEW_BID` (mục 10.2, luật 7) |
-| — | Các hằng số `ACK_TIMEOUT` 3 s, `MAX_RETRIES` 3, `PING_INTERVAL` 10 s, `IDLE_TIMEOUT` 30 s, `EVENT_RING` 1024, `CLOSE_FLUSH_TIMEOUT` 2 s là giá trị đề xuất | Chỉnh sau khi chạy thử |
-| — | Cơ chế ở mục 8 và 11 đã đủ yêu cầu "mọi người phải nhận được, phát hiện được ai chưa nhận và gửi lại" của thầy chưa | Hỏi thầy ở Checkpoint 2 |
+| — | Các hằng số `ACK_TIMEOUT` 3 s, `MAX_RETRIES` 3, `PING_INTERVAL` 10 s, `IDLE_TIMEOUT` 30 s, `EVENT_RING` 1024, `CLOSE_FLUSH_TIMEOUT` 2 s đã chạy ổn trong test; có thể chỉnh khi chạy nhiều người hơn | Khi cần |
+| — | ~~Yêu cầu "mọi người phải nhận được, phát hiện được ai chưa nhận và gửi lại" của Checkpoint 2~~ | Đã làm ở v1.1 (mục 8, 11) |
 
 ---
 

@@ -1,17 +1,17 @@
 # Mô hình dữ liệu & lưu trữ — Online Auction
 
-Tài liệu đi kèm `PROTOCOL.md` v1.1. Quy định dữ liệu server giữ trong RAM, cách
+Tài liệu đi kèm `PROTOCOL.md` v1.2.1. Quy định dữ liệu server giữ trong RAM, cách
 lưu xuống file, cách băm mật khẩu và format log.
 
-> **Trạng thái: v1.2** ngày 19/12/2026 (v1.1 chốt ngày 30/11/2026, nhóm trưởng Đồng Đại Huy).
-> Code tương ứng: `server/include/model.h`, `server/src/autobid.c`.
+> **Trạng thái: v1.2.1** ngày 20/12/2026 (v1.2 ngày 19/12/2026, v1.1 ngày 30/11/2026).
+> Code tương ứng: `server/include/model.h`, `server/src/storage.c`, `server/src/autobid.c`.
 > Sửa tài liệu theo đúng quy tắc ở mục 0 của `PROTOCOL.md`: sửa tài liệu trước,
 > tăng phiên bản, ghi vào mục 11, báo nhóm.
 
 | Ai dựa vào phần nào | |
 |---|---|
-| Huy | Toàn bộ: struct, lưu trữ (mục 4–6), mật khẩu (mục 7), log (mục 8) |
-| Minh | Struct phòng và vật phẩm (mục 2–3), các bất biến (mục 9) |
+| Huy | Hằng số và struct chung (mục 1–3), lưu trữ (mục 4–6), mật khẩu (mục 7), log (mục 8) |
+| Minh | Struct phòng, vật phẩm, auto-bid (mục 2–3), các bất biến (mục 9) |
 | Hòa | Dữ liệu phía client (mục 10) |
 
 ---
@@ -26,7 +26,7 @@ lưu xuống file, cách băm mật khẩu và format log.
 | D4 | **Lượt trả giá ghi nối tiếp vào `bids.txt`**, không ghi lại cả file | Trả giá xảy ra nhiều nhất, ghi nối tiếp nhanh nhất. File này cũng là nhật ký để làm `HISTORY` | Ghi lại `items.txt` sau mỗi lượt trả giá |
 | D5 | **Băm mật khẩu bằng `crypt()` của hệ thống, kiểu SHA-512 (`$6$`)** | Có sẵn trên Ubuntu (libxcrypt), gọi một hàm là xong, tự kèm salt. Không phải thư viện socket nên không vi phạm quy định | Tự viết SHA-256. OpenSSL (to và khó dùng hơn) |
 
-D5 vẫn nên **hỏi thầy một câu ở Checkpoint 1** cho chắc.
+D5 đã dùng từ v1.0: `libcrypt` không phải thư viện socket nên không vi phạm Lec00.
 
 ---
 
@@ -474,16 +474,17 @@ class ItemOnFloor:         # từ EVT_ITEM_START, cập nhật bằng EVT_NEW_BI
     buynow_price: int      # 0 = không có
     current_price: int
     leader: str | None     # "-" trong protocol thành None
-    deadline: float        # time.monotonic() + seconds_left
+    deadline: float        # time.monotonic() lúc hết giờ, đã trừ nửa RTT
 
-    def seconds_left(self) -> int:
-        return max(0, round(self.deadline - time.monotonic()))
+    def seconds_left(self) -> float:
+        return max(0.0, self.deadline - time.monotonic())
 ```
 
 - Dùng `time.monotonic()` thay cho `time.time()`. Đồng hồ monotonic không bị nhảy
   khi người dùng hoặc hệ điều hành chỉnh giờ máy.
 - Mỗi lần nhận `EVT_NEW_BID` hoặc `EVT_TIME_EXTENDED` thì tính lại
-  `deadline = time.monotonic() + seconds_left`.
+  `deadline = time.monotonic() - RTT/2 + seconds_left`. Khi có `OK_TIME_LEFT` thì dùng
+  `ms_left` cho chính xác tới mili giây (`THIET_KE_V1.2.md` mục 2).
 - Giá trong Python là `int`, không giới hạn độ lớn nên không lo tràn số.
 - Hiển thị giá có dấu chấm ngăn hàng nghìn kiểu Việt Nam (`850.000`), nhưng
   **gửi đi** thì là số trơn (`850000`).

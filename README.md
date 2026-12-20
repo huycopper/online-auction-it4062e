@@ -1,4 +1,4 @@
-# Online Auction — Nhóm 05, IT4062E
+# Online Auction — Nhóm 04, IT4062E
 
 Ứng dụng đấu giá trực tuyến (Topic 3, Network Programming IT4062E, học kỳ 20261,
 lớp 171136). Server viết bằng C trên Linux dùng `select()`, client viết bằng
@@ -7,15 +7,15 @@ TCP thô.
 
 | Thành viên      | MSSV     | Phụ trách (8 điểm lõi mỗi người, chi tiết ở `docs/PHAN_CONG.md`)                                        |
 | --------------- | -------- | ------------------------------------------------------------------------------------------------------- |
-| Đồng Đại Huy    | 20235945 | Trong phòng đấu giá: vào và rời phòng, quyền trong phòng, trả giá, mua ngay, đồng hồ 30 giây, gửi bù event, lưu file. Giữ tài liệu |
-| Hồ Ngọc Minh    | 20235973 | Kết nối và tài khoản: vòng `select()`, framing, parser, tài khoản, phiên, log, tìm kiếm và lịch sử |
-| Nguyễn Việt Hòa | 20235936 | Sảnh, vật phẩm và giao diện: tạo và liệt kê phòng (`lobby.c`), vật phẩm (`item.c`), toàn bộ client PySide6 |
+| Đồng Đại Huy    | 20235945 | Server core: vòng `select()`, buffer, framing, parser, dispatcher, tài khoản và phiên, lưu file, log, tìm kiếm và lịch sử, không mất event, giới hạn đăng ký và đăng nhập (14 điểm) |
+| Hồ Ngọc Minh    | 20235973 | Server business logic: vào và rời phòng, quyền trong phòng, kết thúc phòng, hàng đợi, trả giá, mua ngay, đồng hồ 30 giây, hạn chót công bằng, auto-bid, làm mới thời gian (13 điểm) |
+| Nguyễn Việt Hòa | 20235936 | Client và module vật phẩm: toàn bộ client PySide6, tạo và liệt kê phòng (`lobby.c`), vật phẩm (`item.c`), chat, tự nối lại, hiện độ trễ mạng, slide cuối kỳ và báo cáo (13 điểm) |
 
 Lý do chia như vậy và ranh giới giữa các phần: [`docs/PHAN_CONG.md`](docs/PHAN_CONG.md).
-Kế hoạch và đặc tả việc làm sau Checkpoint 1 (chat, auto-bid, làm mới thời gian, cảnh báo mạng trễ):
-[`docs/KE_HOACH_V1.2.md`](docs/KE_HOACH_V1.2.md). Kịch bản demo: [`docs/DEMO_V1.2.md`](docs/DEMO_V1.2.md).
-Bản sửa lỗi v1.2.1 (đồng hồ làm tròn xuống và chạy theo `CLOCK_MONOTONIC`, chủ phòng kết thúc phòng bằng
-`CLOSE_ROOM`, luật hòa trần auto-bid, khóa thư mục dữ liệu, chống lạm dụng): `docs/PROTOCOL.md` mục 15.
+Mô hình hoạt động của các chức năng v1.2 và v1.2.1 (chat, auto-bid, làm mới thời gian, hạn chót
+công bằng, kết thúc phòng, cảnh báo mạng trễ, chống lạm dụng):
+[`docs/THIET_KE_V1.2.md`](docs/THIET_KE_V1.2.md). Kịch bản demo: [`docs/DEMO_V1.2.md`](docs/DEMO_V1.2.md).
+Slide thuyết trình cuối kỳ: [`docs/final slide/`](docs/final%20slide/).
 
 ---
 
@@ -23,8 +23,9 @@ Bản sửa lỗi v1.2.1 (đồng hồ làm tròn xuống và chạy theo `CLOCK
 
 | Tài liệu                                   | Nội dung                                                | Ai đọc kỹ phần nào                                                |
 | ------------------------------------------ | ------------------------------------------------------- | ----------------------------------------------------------------- |
-| [`docs/PROTOCOL.md`](docs/PROTOCOL.md)     | Giao thức OAP v1.2.1: mọi message, mã lỗi, luật đấu giá | Minh: mục 1–4, 9 · Huy: mục 5, 7, 8, 11 · Hòa: mục 2, 5, 6, 8, 11 · **Cả nhóm: mục 0** |
-| [`docs/DATA_MODEL.md`](docs/DATA_MODEL.md) | Struct, file lưu trữ, mật khẩu, log, bất biến           | Minh: mục 1–3, 7–8 · Huy: mục 2, 4–6, 9 · Hòa: mục 10            |
+| [`docs/PROTOCOL.md`](docs/PROTOCOL.md)     | Giao thức OAP v1.2.1: mọi message, mã lỗi, luật đấu giá | Huy: mục 1–4, 8, 9, 11 · Minh: mục 5, 7, 10.2 · Hòa: mục 2, 5, 6, 8, 10.1, 10.3, 11 · **Cả nhóm: mục 0** |
+| [`docs/DATA_MODEL.md`](docs/DATA_MODEL.md) | Struct, file lưu trữ, mật khẩu, log, bất biến           | Huy: mục 1–8 · Minh: mục 2–3, 9 · Hòa: mục 10                    |
+| [`docs/THIET_KE_V1.2.md`](docs/THIET_KE_V1.2.md) | Mô hình hoạt động của các chức năng v1.2 và v1.2.1 | Cả nhóm, mỗi người kỹ phần của mình |
 | [`docs/KIEN_THUC_NEN.md`](docs/KIEN_THUC_NEN.md) | Giải thích nghiệp vụ đấu giá, socket TCP, framing, giao thức, `select()`, hai luồng ở client | Cả nhóm, đọc trước khi đọc hai tài liệu trên |
 | [`docs/KIEN_TRUC.md`](docs/KIEN_TRUC.md) | Sơ đồ kiến trúc, đường đi của một lượt BID, khối nào của ai | Cả nhóm |
 | File này                                   | Cấu trúc repo, cách build, quy ước code, quy trình Git  | Cả nhóm                                                           |
@@ -46,7 +47,7 @@ là code sai. Muốn đổi thì sửa tài liệu trước, theo quy tắc ở 
 
 - **Server:** chỉ dùng socket POSIX (`socket`, `bind`, `listen`, `accept`,
   `recv`, `send`, `select`). Thư viện ngoài socket duy nhất là `libcrypt` để băm
-  mật khẩu (sẽ hỏi thầy xác nhận).
+  mật khẩu (không phải thư viện socket).
 - **Client:** phần mạng chỉ dùng module `socket` chuẩn của Python và `QThread`.
   **Không** dùng `QTcpSocket`, `QWebSocket`, `websockets`, `socketio`, `requests`.
 
@@ -61,15 +62,15 @@ Project_OnlineAuction/
 │   ├── PROTOCOL.md           giao thức OAP
 │   ├── DATA_MODEL.md         dữ liệu và lưu trữ
 │   ├── DE_BAI.md             đề bài và tiêu chí chấm
-│   ├── PHAN_CONG.md          phân công, thứ tự làm, bàn giao
-│   ├── KE_HOACH_V1.2.md      kế hoạch và đặc tả v1.2 (chat, auto-bid, TIME_LEFT, cảnh báo mạng)
-│   ├── DEMO_V1.2.md          kịch bản demo v1.2
+│   ├── PHAN_CONG.md          phân công và điểm từng người
+│   ├── THIET_KE_V1.2.md      mô hình hoạt động các chức năng v1.2, v1.2.1
+│   ├── DEMO_V1.2.md          kịch bản demo v1.2.1
 │   ├── KIEN_THUC_NEN.md      giải thích kiến thức nền
 │   ├── KIEN_TRUC.md          sơ đồ kiến trúc
 │   ├── HUONG_DAN_CODE.md     bản đồ code, mỗi người đọc và tự kiểm tra phần nào
 │   ├── img/                  hình dùng trong tài liệu
-│   ├── checkpoint1/          slide và ghi chú Checkpoint 1
-│   └── Group_05.docx         phiếu đăng ký nhóm
+│   ├── final slide/          slide thuyết trình cuối kỳ (.pptx)
+│   └── Group_04.docx         phiếu đăng ký nhóm
 ├── server/                   C, Linux
 │   ├── Makefile
 │   ├── include/              file .h
@@ -77,7 +78,7 @@ Project_OnlineAuction/
 ├── client/                   Python + PySide6
 │   ├── requirements.txt
 │   └── auction_client/       package của client
-├── tests/                    kịch bản test bằng nc
+├── tests/                    test tự động: protocol, logic client, GUI, luồng mạng
 └── data/                     dữ liệu khi chạy thử, không commit (đã có trong .gitignore)
 ```
 
@@ -88,27 +89,27 @@ trước, để hai người không sửa cùng một file một lúc.
 
 | File                     | Nội dung                                               | Người phụ trách   |
 | ------------------------ | ------------------------------------------------------ | ----------------- |
-| `server/include/model.h` | struct và hằng số theo `DATA_MODEL.md`                 | Minh (Huy review) |
-| `server/src/main.c`      | đọc tham số, khởi động, tắt server                     | Minh              |
-| `server/src/clock.c`     | v1.2.1: `clock_ms()`, đồng hồ đơn điệu cho mọi hẹn giờ | Minh              |
-| `server/src/net.c`       | vòng `select()`, accept, recv/send buffer, broadcast   | Minh              |
-| `server/src/proto.c`     | cắt dòng, tách field, escape, ghép message             | Minh              |
-| `server/src/dispatch.c`  | bảng lệnh → hàm xử lý, kiểm tra lỗi chung              | Minh              |
-| `server/src/auth.c`      | `REGISTER`, `LOGIN`, `LOGOUT`, `crypt()`               | Minh              |
-| `server/src/log.c`       | ghi `server.log`                                       | Minh              |
-| `server/src/search.c`    | `SEARCH_ITEMS`, `HISTORY`, `ROOM_RESULT`               | Minh              |
-| `server/src/room.c`      | `JOIN_ROOM`, `LEAVE_ROOM`, tra cứu phòng               | Huy               |
-| `server/src/auction.c`   | `START_AUCTION`, `BID`, `BUY_NOW`, đồng hồ 30 giây     | Huy               |
-| `server/src/event.c`     | v1.1: đánh số event, ACK, gửi lại, gửi bù              | Huy               |
+| `server/include/model.h` | struct và hằng số theo `DATA_MODEL.md`                 | Huy               |
+| `server/src/main.c`      | đọc tham số, khởi động, tắt server, `server.lock`      | Huy               |
+| `server/src/net.c`       | vòng `select()`, accept, recv/send buffer, broadcast, mốc tới, giới hạn kết nối | Huy |
+| `server/src/proto.c`     | cắt dòng, tách field, escape, ghép message             | Huy               |
+| `server/src/dispatch.c`  | bảng lệnh → hàm xử lý, kiểm tra lỗi chung              | Huy               |
+| `server/src/auth.c`      | `REGISTER`, `LOGIN`, `LOGOUT`, `crypt()`, khóa đăng nhập | Huy             |
+| `server/src/log.c`       | ghi `server.log`                                       | Huy               |
 | `server/src/storage.c`   | đọc ghi các file trong `data/`                         | Huy               |
+| `server/src/search.c`    | `SEARCH_ITEMS`, `HISTORY`, `ROOM_RESULT`               | Huy               |
+| `server/src/event.c`     | đánh số event, ACK, gửi lại, gửi bù (v1.1)             | Huy               |
+| `server/src/room.c`      | `JOIN_ROOM`, `LEAVE_ROOM`, tra cứu phòng               | Minh              |
+| `server/src/auction.c`   | `START_AUCTION`, `BID`, `BUY_NOW`, `TIME_LEFT`, `CLOSE_ROOM`, đồng hồ 30 giây | Minh |
+| `server/src/autobid.c`   | `AUTO_BID`, `AUTO_BID_CANCEL`, `AUTO_BID_STATUS` (v1.2) | Minh             |
+| `server/src/clock.c`     | `clock_ms()`, đồng hồ đơn điệu cho mọi hẹn giờ (v1.2.1) | Minh             |
 | `server/src/lobby.c`     | `CREATE_ROOM`, `LIST_ROOMS`                            | Hòa               |
 | `server/src/item.c`      | `ADD_ITEM`, `DEL_ITEM`, `LIST_ITEMS`                   | Hòa               |
 | `server/src/chat.c`      | `CHAT`, lịch sử chat khi vào phòng (v1.2)              | Hòa               |
-| `server/src/autobid.c`   | `AUTO_BID`, `AUTO_BID_CANCEL`, `AUTO_BID_STATUS` (v1.2) | Huy               |
-| `client/auction_client/` | toàn bộ client (`netmonitor.py`, `toasts.py`: cảnh báo mạng trễ, v1.2) | Hòa |
-| `tests/oap_test.py`      | mỗi người chạy phần test của mình                      | Huy               |
-| `tests/test_client_logic.py` | unit test logic client, không cần GUI, không cần server | Hòa           |
-| `docs/`                  | tài liệu                                               | Huy               |
+| `client/auction_client/` | toàn bộ client (`netmonitor.py`, `toasts.py`: cảnh báo mạng trễ) | Hòa     |
+| `tests/oap_test.py`      | mỗi người chạy phần test của module mình               | Cả nhóm           |
+| `tests/test_client_logic.py`, `test_gui_smoke.py`, `test_net_thread.py` | test phía client | Hòa |
+| `docs/`                  | tài liệu; Hòa ghép slide cuối kỳ và báo cáo            | Cả nhóm           |
 
 ---
 
@@ -251,7 +252,7 @@ WSL2 tự chuyển tiếp cổng localhost.
 ### Nhánh
 
 - **`main` luôn build được và chạy được.** Không ai push thẳng lên `main`.
-  Ngoại lệ duy nhất là nhóm trưởng sửa lỗi chính tả trong tài liệu.
+  Ngoại lệ duy nhất là sửa lỗi chính tả trong tài liệu.
 - Mỗi việc làm trên một nhánh riêng, đặt tên `<tên>/<việc>`, ví dụ
   `huy/select-loop`, `minh/auction-timer`, `hoa/login-screen`.
 
@@ -276,7 +277,7 @@ WSL2 tự chuyển tiếp cổng localhost.
     ```
 2. Build 0 warning, tự test theo mục 9.
 3. Tạo PR trên GitHub. Mô tả PR làm gì và đã test thế nào.
-4. **Huy review và merge.** PR của Huy thì người phụ trách phần bị ảnh hưởng review.
+4. **Người phụ trách phần bị ảnh hưởng review**, rồi mới merge.
 5. **Muốn đổi protocol hoặc data model** thì tạo một PR riêng chỉ sửa `docs/`.
    PR đó được duyệt rồi mới làm PR code.
 

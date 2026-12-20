@@ -55,6 +55,10 @@ khi hết giờ thì thắng.
   tính là mua ngay.
 - **Luật 30 giây.** Khi còn 30 giây, server cảnh báo cả phòng. Có người trả giá trong
   30 giây cuối thì đồng hồ được đặt lại thành 30 giây.
+- **Đồng hồ server quyết định.** Lượt trả giá được xét theo lúc nó tới server, có 1 giây ân
+  hạn sau deadline để bù mạng chậm. Đồng hồ trên máy người dùng chỉ để hiển thị.
+- **Chủ phòng kết thúc phòng.** Chủ phòng có thể dừng phòng bất cứ lúc nào: món đang đấu bán
+  cho người dẫn, các món còn chờ không bán.
 
 Luật 30 giây để chống **sniping**, tức là chờ tới giây cuối mới trả giá để người khác
 không kịp phản ứng. Với luật này, một món chỉ kết thúc khi đã có 30 giây liền không ai
@@ -292,8 +296,9 @@ class NetThread(QThread):
 
 Đồng hồ đếm ngược trên màn hình cũng do client tự chạy bằng QTimer, tính từ số giây còn
 lại (`seconds_left`) server gửi kèm trong event. Server không phải gửi gói tin mỗi giây.
-Client lấy giờ máy mình cộng số giây đó, nên đồng hồ máy có lệch so với server cũng không
-ảnh hưởng.
+Client lấy giờ máy mình cộng số giây đó (trừ nửa thời gian đi về của gói tin), nên đồng hồ
+máy có lệch so với server cũng không ảnh hưởng. Đúng những lúc quan trọng (món lên sàn, còn
+30 giây, sau mỗi lần gia hạn) client hỏi thẳng server bằng `TIME_LEFT` để khớp tới mili giây.
 
 > **Câu cần nhớ.** Luồng GUI lo giao diện. Luồng mạng ngồi chờ `recv()` vì event có thể
 > đến bất cứ lúc nào, rồi chuyển message sang GUI bằng Qt Signal.

@@ -1,5 +1,5 @@
 /*
- * Online Auction server, nhóm 05, IT4062E.
+ * Online Auction server, nhóm 04, IT4062E.
  *
  *   ./server <port> <data_dir> [--nc]
  *

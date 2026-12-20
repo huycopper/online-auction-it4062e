@@ -65,11 +65,16 @@ là 26–34 điểm.
    ghi nhầm. Có thể hỏi thầy.
 2. **Đề không ghi phần nâng cao gồm những gì.** Cả hai cột chỉ có câu chung chung.
 3. **Có 3 chức năng trong mô tả nhưng không có tiêu chí riêng:** View Auction Items,
-   Search Auction Items, Auction History. Nhóm đang xếp search và history vào phần
-   nâng cao (slide 3).
-4. **Có 2 chỗ mơ hồ:** "search by time slot" và "account management". Các phương án
-   hiểu đề xem ở [`checkpoint1/tham-khao-repo-cu.md`](checkpoint1/tham-khao-repo-cu.md)
-   mục 3.3.
+   Search Auction Items, Auction History. Nhóm xếp tìm kiếm và lịch sử vào phần nâng
+   cao (`PHAN_CONG.md` mục 2); xem vật phẩm quá khứ, hiện tại, sắp tới nằm trong
+   `LIST_ITEMS`.
+4. **Có 2 chỗ mơ hồ:**
+   - **Search by time slot** có thể hiểu theo bốn cách: A. phòng có giờ bắt đầu dự kiến, tìm
+     phòng theo khoảng giờ; B. tìm theo thời điểm món được bán (`ended_at`); C. tìm theo
+     thời điểm món được tạo; D. xem lịch phiên của từng phòng. Phương án A và B ghi ở
+     `PROTOCOL.md` mục 14 (P14). Hiện hệ thống mới tìm theo từ khóa.
+   - **Account management:** nhóm làm đăng ký, đăng nhập, đăng xuất, một phiên mỗi người và
+     giới hạn chống lạm dụng; chưa làm sửa thông tin cá nhân.
 
 ## 4. Luật bắt buộc của môn (Lec00)
 

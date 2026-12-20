@@ -21,7 +21,7 @@ Callback = Callable[[list[list[str]]], None]
 class MainWindow(QMainWindow):
     def __init__(self, host: str, port: int, fake_delay: float = 0.0) -> None:
         super().__init__()
-        self.setWindowTitle("Online Auction · nhóm 05")
+        self.setWindowTitle("Online Auction · nhóm 04")
         self.resize(1180, 760)
         self.username = ""
         self._password = ""                  # chỉ giữ trong RAM để tự đăng nhập lại khi mất kết nối
