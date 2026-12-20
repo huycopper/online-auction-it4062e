@@ -1,16 +1,17 @@
 # Mô hình dữ liệu & lưu trữ — Online Auction
 
-Tài liệu đi kèm `PROTOCOL.md` v1.0.1. Quy định dữ liệu server giữ trong RAM, cách
+Tài liệu đi kèm `PROTOCOL.md` v1.2.1. Quy định dữ liệu server giữ trong RAM, cách
 lưu xuống file, cách băm mật khẩu và format log.
 
-> **Trạng thái: ĐÃ CHỐT v1.0.1** ngày 18/10/2026, nhóm trưởng Đồng Đại Huy chốt.
+> **Trạng thái: v1.2.1** ngày 20/12/2026 (v1.2 ngày 19/12/2026, v1.1 ngày 30/11/2026).
+> Code tương ứng: `server/include/model.h`, `server/src/storage.c`, `server/src/autobid.c`.
 > Sửa tài liệu theo đúng quy tắc ở mục 0 của `PROTOCOL.md`: sửa tài liệu trước,
 > tăng phiên bản, ghi vào mục 11, báo nhóm.
 
 | Ai dựa vào phần nào | |
 |---|---|
-| Huy | Toàn bộ: struct, lưu trữ (mục 4–6), mật khẩu (mục 7), log (mục 8) |
-| Minh | Struct phòng và vật phẩm (mục 2–3), các bất biến (mục 9) |
+| Huy | Hằng số và struct chung (mục 1–3), lưu trữ (mục 4–6), mật khẩu (mục 7), log (mục 8) |
+| Minh | Struct phòng, vật phẩm, auto-bid (mục 2–3), các bất biến (mục 9) |
 | Hòa | Dữ liệu phía client (mục 10) |
 
 ---
@@ -25,7 +26,7 @@ lưu xuống file, cách băm mật khẩu và format log.
 | D4 | **Lượt trả giá ghi nối tiếp vào `bids.txt`**, không ghi lại cả file | Trả giá xảy ra nhiều nhất, ghi nối tiếp nhanh nhất. File này cũng là nhật ký để làm `HISTORY` | Ghi lại `items.txt` sau mỗi lượt trả giá |
 | D5 | **Băm mật khẩu bằng `crypt()` của hệ thống, kiểu SHA-512 (`$6$`)** | Có sẵn trên Ubuntu (libxcrypt), gọi một hàm là xong, tự kèm salt. Không phải thư viện socket nên không vi phạm quy định | Tự viết SHA-256. OpenSSL (to và khó dùng hơn) |
 
-D5 vẫn nên **hỏi thầy một câu ở Checkpoint 1** cho chắc.
+D5 đã dùng từ v1.0: `libcrypt` không phải thư viện socket nên không vi phạm Lec00.
 
 ---
 
@@ -56,7 +57,35 @@ D5 vẫn nên **hỏi thầy một câu ở Checkpoint 1** cho chắc.
 
 #define OUT_BUF_LIMIT  (1 << 20) /* 1 MB, xem mục 2 */
 
+/* v1.1: bảo đảm nhận event (PROTOCOL.md mục 8, 11) */
+#define EVENT_RING          1024 /* số event gần nhất mỗi phòng giữ lại để gửi lại / gửi bù (64 → 256 → 1024) */
+#define ACK_TIMEOUT         3    /* giây chờ ACK trước khi gửi lại */
+#define MAX_RETRIES         3    /* gửi lại ngần này lần vẫn không ACK thì đóng kết nối */
+#define IDLE_TIMEOUT        30   /* giây im lặng thì đóng kết nối */
+#define CLOSE_FLUSH_TIMEOUT 2    /* giây chờ gửi hết send buffer trước khi đóng */
+
+/* v1.2: chat và auto-bid (PROTOCOL.md mục 10) */
+#define MAX_CHAT       500       /* byte */
+#define CHAT_HISTORY   20        /* tin gần nhất mỗi phòng giữ để gửi cho người vào sau */
+#define CHAT_BURST     5         /* tối đa ngần này tin ... */
+#define CHAT_WINDOW    10        /* ... trong ngần này giây, mỗi kết nối */
+#define MAX_AUTOBIDS   2000
+
+/* v1.2.1: đồng hồ và chống lạm dụng (PROTOCOL.md mục 4, 5, 7, 8, 11) */
+#define RESEND_BATCH        32   /* mỗi lần gửi lại tối đa ngần này event */
+#define MAX_OPEN_ROOMS      3    /* phòng WAITING hoặc RUNNING mỗi chủ phòng */
+#define MAX_CONN_PER_IP     32
+#define REGISTER_PER_IP     20   /* tài khoản mới mỗi IP ... */
+#define REGISTER_WINDOW     3600 /* ... trong ngần này giây */
+#define LOGIN_FAIL_LIMIT    5    /* sai mật khẩu liên tiếp ngần này lần ... */
+#define LOGIN_LOCK_SECONDS  30   /* ... thì khóa đăng nhập ngần này giây */
+#define CONN_FAIL_LIMIT     10   /* một kết nối LOGIN sai ngần này lần thì bị đóng */
+#define REQ_BURST           200  /* xô token chống dồn request */
+#define REQ_PER_SEC         40
+#define BID_GRACE_MS        1000 /* lượt trả giá tới server chậm tối đa ngần này ms sau deadline vẫn tính */
+
 typedef long long money_t;      /* VND, 64 bit */
+typedef long long msec_t;       /* v1.2.1: mili giây theo CLOCK_MONOTONIC (clock.h) */
 ```
 
 ---
@@ -75,7 +104,24 @@ typedef struct {
     char   pass_hash[128];          /* chuỗi do crypt() trả về, gồm cả salt */
     time_t created_at;
     int    online_client;           /* RAM: chỉ số trong mảng clients, -1 nếu offline */
+    int    login_fails;             /* RAM, v1.2.1: số lần sai mật khẩu liên tiếp */
+    msec_t locked_until;            /* RAM, v1.2.1: khóa đăng nhập tới mốc clock_ms() này */
 } user_t;
+
+/* v1.1: một event của phòng giữ lại để gửi lại hoặc gửi bù */
+typedef struct {
+    int   seq;                      /* 0 = ô trống */
+    int   item_id;                  /* món mà <seconds_left> nói tới */
+    int   has_secs;                 /* 1: field cuối <seconds_left> được tính lúc gửi */
+    char *line;                     /* dòng đã escape, chưa có <seconds_left> và '\n' */
+} event_t;
+
+/* v1.2: một tin chat giữ lại để gửi cho người vào phòng sau */
+typedef struct {
+    char   user[MAX_USERNAME + 1];
+    time_t ts;
+    char   text[MAX_CHAT + 1];
+} chat_msg_t;
 
 typedef struct {
     int           id;               /* bắt đầu từ 1 */
@@ -84,6 +130,10 @@ typedef struct {
     room_status_t status;
     time_t        created_at;
     int           active_item;      /* RAM: item_id đang đấu, 0 nếu không có */
+    int           ev_seq;           /* RAM, v1.1: số event mới nhất, 0 khi server khởi động */
+    event_t       ring[EVENT_RING]; /* RAM, v1.1: event số k nằm ở ring[k % EVENT_RING] */
+    chat_msg_t    chat[CHAT_HISTORY]; /* RAM, v1.2: tin k nằm ở chat[k % CHAT_HISTORY] */
+    int           chat_count;       /* RAM, v1.2: tổng số tin đã nhận */
 } room_t;
 
 typedef struct {
@@ -99,7 +149,7 @@ typedef struct {
     char          leader[MAX_USERNAME + 1];  /* "" = chưa có ai, gửi đi thành "-" */
     sold_reason_t reason;
     time_t        ended_at;         /* 0 nếu chưa kết thúc */
-    time_t        deadline;         /* RAM: chỉ có nghĩa khi ACTIVE */
+    msec_t        deadline;         /* RAM: mốc clock_ms() hết giờ, chỉ có nghĩa khi ACTIVE (v1.2.1) */
     int           warned;           /* RAM: đã gửi EVT_TIME_WARNING chưa */
 } item_t;
 
@@ -113,7 +163,31 @@ typedef struct {
     size_t  out_len, out_cap;
     char    username[MAX_USERNAME + 1];  /* "" = chưa đăng nhập */
     int     room_id;                /* 0 = không ở phòng nào */
+    /* v1.1 */
+    int     acked_seq;              /* số event lớn nhất client đã ACK */
+    int     retries;                /* số lần đã gửi lại mà chưa có ACK */
+    msec_t  retry_at;               /* clock_ms(), 0 = không chờ ACK (v1.2.1: mili giây đơn điệu) */
+    msec_t  last_rx;                /* clock_ms() lần cuối nhận được byte nào đó; cũng là mốc tới của
+                                       dòng lệnh đang xử lý, dùng cho ân hạn BID (v1.2.1) */
+    int     closing;                /* đang đóng: chờ gửi hết send buffer */
+    msec_t  close_at;
+    msec_t  chat_ts[CHAT_BURST];    /* v1.2: clock_ms() của CHAT_BURST tin gần nhất, vòng tròn */
+    int     chat_idx;
+    double  req_tokens;             /* v1.2.1: xô token chống dồn request */
+    msec_t  req_refill_at;
+    int     login_fails;            /* v1.2.1: số lần LOGIN sai trên kết nối này */
+    int     kill;                   /* đóng ở cuối vòng lặp hiện tại */
+    char    kill_reason[48];
+    char    result[24];             /* mã kết quả của request đang xử lý, để ghi log */
 } client_t;
+
+/* v1.2: auto-bid chỉ nằm trong RAM, định nghĩa riêng trong autobid.c (không lưu xuống file) */
+typedef struct {
+    int     item_id;                /* 0 = ô trống */
+    char    user[MAX_USERNAME + 1];
+    money_t max;                    /* trần: luôn < buynow_price nếu món có mua ngay */
+    long    order;                  /* tăng dần theo lúc đặt, để phân xử khi hai trần bằng nhau */
+} autobid_t;
 
 /* Toàn bộ trạng thái server */
 extern user_t   users[MAX_USERS];   extern int n_users;
@@ -121,7 +195,14 @@ extern room_t   rooms[MAX_ROOMS];   extern int n_rooms;
 extern item_t   items[MAX_ITEMS];   extern int n_items;
 extern client_t clients[MAX_CLIENTS];
 extern int next_room_id, next_item_id;
+extern time_t server_epoch;         /* v1.1: lúc server khởi động, gửi trong OK_LOGIN */
 ```
+
+- **v1.1, đóng kết nối không bao giờ làm ngay giữa một vòng lặp.** Hàm nào muốn đóng
+  một client thì đặt `kill = 1`. Cuối mỗi vòng `select()`, server mới dọn phiên và
+  `close()`. Nhờ vậy một broadcast đang chạy không bị một kết nối bị đóng làm hỏng.
+- **v1.1, ring buffer chỉ nằm trong RAM.** Server khởi động lại thì mọi `ev_seq` bắt
+  đầu từ 0 và `server_epoch` đổi, nên client vào lại phòng với `last_seq = 0`.
 
 Ghi chú:
 
@@ -145,7 +226,7 @@ Ghi chú:
 | `<status>` của vật phẩm | `item_t.status` | `PENDING` / `ACTIVE` / `SOLD` / `UNSOLD` ↔ enum |
 | `<leader>`, `<winner>` | `item_t.leader` | chuỗi rỗng ↔ `-` |
 | `<reason>` | `item_t.reason` | `AUCTION` / `BUYNOW` ↔ enum, `REASON_NONE` ↔ `-` |
-| `<seconds_left>` | `item_t.deadline` | `max(0, ceil(deadline - now))` |
+| `<seconds_left>` | `item_t.deadline` | `max(0, (deadline - clock_ms()) / 1000)`, làm tròn xuống (v1.2.1) |
 | `<current_price>`, `<price>` | `item_t.price` | giữ nguyên |
 | `<member_count>` | không lưu | đếm client có `room_id` đó |
 | `<item_count>` | không lưu | đếm item có `room_id` đó |
@@ -165,6 +246,7 @@ data/
 ├── rooms.txt     phòng
 ├── items.txt     vật phẩm
 ├── bids.txt      mọi lượt trả giá và mua ngay hợp lệ (chỉ ghi nối tiếp)
+├── server.lock   v1.2.1: file rỗng, server giữ flock() trên nó (một thư mục chỉ một server)
 └── server.log    log hoạt động (mục 8)
 ```
 
@@ -228,8 +310,8 @@ ts|item_id|username|amount|kind
 1760774010|2|dung|1000000|BUYNOW
 ```
 
-`kind` là `BID` hoặc `BUYNOW`. Chỉ ghi các lượt **hợp lệ**, tức là đã nhận
-`OK_BID` hoặc `OK_BUY_NOW`.
+`kind` là `BID`, `BUYNOW` hoặc (v1.2) `AUTO` cho lượt do auto-bid trả hộ. Chỉ ghi các lượt
+**hợp lệ**, tức là đã nhận `OK_BID` / `OK_BUY_NOW`, hoặc lượt trả hộ đã được phát `EVT_NEW_BID`.
 
 ---
 
@@ -338,7 +420,9 @@ kèm mã kết quả (`OK` hoặc mã lỗi); mọi sự kiện của phiên đ�
 gia hạn, bán, không bán, kết thúc); lỗi đọc ghi file; client bị đóng vì send
 buffer quá lớn.
 
-**Không ghi:** mật khẩu, nội dung chat.
+**Không ghi:** mật khẩu, nội dung chat. Lệnh `CHAT` chỉ ghi độ dài (`CHAT len=12`). Từ v1.2
+ghi thêm: `room=1 item=2 autobid set user=binh max=900000`, mỗi lượt trả hộ
+`room=1 item=2 autobid by=binh amount=560000`, và `autobid exhausted` khi bị vượt trần.
 
 ---
 
@@ -357,6 +441,8 @@ Dùng để tự kiểm tra khi viết code và viết test. Có thể viết m�
 8. Một username chỉ online trên **tối đa một** client.
 9. `client.room_id != 0` thì `client.username` khác rỗng.
 10. Chủ phòng không bao giờ là `leader` của món trong phòng mình.
+11. (v1.2) Mỗi cặp (user, item) có tối đa một auto-bid; món không còn `ACTIVE` thì không có
+    auto-bid nào; `max < buynow_price` nếu món có giá mua ngay; chủ phòng không có auto-bid.
 
 ---
 
@@ -388,16 +474,17 @@ class ItemOnFloor:         # từ EVT_ITEM_START, cập nhật bằng EVT_NEW_BI
     buynow_price: int      # 0 = không có
     current_price: int
     leader: str | None     # "-" trong protocol thành None
-    deadline: float        # time.monotonic() + seconds_left
+    deadline: float        # time.monotonic() lúc hết giờ, đã trừ nửa RTT
 
-    def seconds_left(self) -> int:
-        return max(0, round(self.deadline - time.monotonic()))
+    def seconds_left(self) -> float:
+        return max(0.0, self.deadline - time.monotonic())
 ```
 
 - Dùng `time.monotonic()` thay cho `time.time()`. Đồng hồ monotonic không bị nhảy
   khi người dùng hoặc hệ điều hành chỉnh giờ máy.
 - Mỗi lần nhận `EVT_NEW_BID` hoặc `EVT_TIME_EXTENDED` thì tính lại
-  `deadline = time.monotonic() + seconds_left`.
+  `deadline = time.monotonic() - RTT/2 + seconds_left`. Khi có `OK_TIME_LEFT` thì dùng
+  `ms_left` cho chính xác tới mili giây (`THIET_KE_V1.2.md` mục 2).
 - Giá trong Python là `int`, không giới hạn độ lớn nên không lo tràn số.
 - Hiển thị giá có dấu chấm ngăn hàng nghìn kiểu Việt Nam (`850.000`), nhưng
   **gửi đi** thì là số trơn (`850000`).
@@ -405,6 +492,26 @@ class ItemOnFloor:         # từ EVT_ITEM_START, cập nhật bằng EVT_NEW_BI
 ---
 
 ## 11. Lịch sử thay đổi
+
+### v1.2.1 — 20/12/2026
+Đi cùng `PROTOCOL.md` v1.2.1. Mục 1: `EVENT_RING` 1024, thêm hằng số chống lạm dụng và
+`msec_t`. Mục 2: `deadline`, `retry_at`, `last_rx`, `close_at`, `chat_ts` đổi sang mili giây
+theo `CLOCK_MONOTONIC`; `user_t` thêm `login_fails`, `locked_until`;
+`client_t` thêm `req_tokens`, `req_refill_at`, `login_fails` (đều chỉ trong RAM). Mục 3:
+`<seconds_left>` làm tròn xuống. Mục 4: thêm `server.lock`. Thêm `BID_GRACE_MS` (1000) và mốc
+tới `last_rx` của lượt trả giá. Không đổi format file `.txt` nào.
+
+### v1.2 — 19/12/2026
+Đi cùng `PROTOCOL.md` v1.2. Mục 1: `EVENT_RING` 64 → 256, thêm hằng số chat và auto-bid.
+Mục 2: thêm `chat_msg_t`, `room_t` thêm `chat`/`chat_count`, `client_t` thêm `chat_ts`/`chat_idx`,
+thêm `autobid_t` (RAM). Mục 4: `bids.txt` có kind `AUTO`. Mục 8: log chat và auto-bid. Mục 9:
+bất biến 11. Không đổi format file nào trong `data/`.
+
+### v1.1 — 30/11/2026
+Đi cùng `PROTOCOL.md` v1.1. Mục 1: thêm hằng số `EVENT_RING`, `ACK_TIMEOUT`,
+`MAX_RETRIES`, `IDLE_TIMEOUT`, `CLOSE_FLUSH_TIMEOUT`. Mục 2: thêm `event_t`;
+`room_t` thêm `ev_seq` và `ring`; `client_t` thêm các trường chờ ACK, im lặng và đóng
+kết nối; thêm `server_epoch`. Không đổi format file nào trong `data/`.
 
 ### v1.0.1 — 18/10/2026
 Mục 7: thêm lưu ý `crypt()` dùng vùng nhớ tĩnh và độ dài chuỗi băm, sau khi
