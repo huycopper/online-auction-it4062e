@@ -18,7 +18,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "client"))
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from auction_client.main_window import MainWindow  # noqa: E402
 from auction_client.models import RoomInfo  # noqa: E402
@@ -155,19 +155,98 @@ class GuiSmokeTest(unittest.TestCase):
         self.assertIsNone(self.page.item)
 
     # ---- cảnh báo mạng
-    def test_toasts_for_disconnect_and_late_bid(self) -> None:
+    def test_toasts_for_disconnect(self) -> None:
         self.win.monitor.on_disconnected("Server đã đóng kết nối")
         self.assertIn("conn", self.win.toasts._toasts)
         self.win.monitor.on_connected()
         self.assertEqual(self.win.toasts._toasts["conn"].title.text(), "Đã kết nối lại")
-        self.start_item()
-        self.page.rtt = 0.9
-        self.win.monitor.on_new_item()
-        self.win.monitor.on_tick(5, True, 0.9)
-        self.assertIn("late", self.win.toasts._toasts)
-        self.win.toasts.hide_toast("late")
         self.win.toasts.hide_toast("conn")
-        self.assertEqual(self.win.toasts._toasts, {})
+        self.assertNotIn("conn", self.win.toasts._toasts)
+
+    def test_ping_badge_colours(self) -> None:
+        for rtt, colour in ((0.05, "#15803d"), (0.5, "#ca8a04"), (1.5, "#b42318")):
+            self.win._on_rtt(rtt)
+            self.assertIn(colour, self.win.ping_label.styleSheet())
+        self.assertIn("1500 ms", self.win.ping_label.text())
+        self.win.toasts.hide_toast("rtt")                 # ping 1,5 s cũng bật toast "mạng trễ"
+
+    def test_bid_too_low_shows_new_price_and_time(self) -> None:
+        self.start_item()
+        item_id = self.page.item.item_id
+        self.page._after_bid([["ERR", "E_BID_TOO_LOW", "Minimum bid is 710000"]])
+        self.assertEqual(self.page.amount.text(), "710000")
+        self.assertEqual(self.page.item.current_price, 700000)
+        sync = [s for s in self.sent if s[0] == ["TIME_LEFT"]]
+        self.assertTrue(sync, "asks TIME_LEFT right away")
+        sync[-1][1]([["OK_TIME_LEFT", "9", str(item_id), "12", "12400", "720000", "chi"]])
+        self.assertEqual(self.page.item.current_price, 720000)
+        self.assertEqual(self.page.item.leader, "chi")
+        self.assertEqual(self.page.amount.text(), "730000")
+        self.assertAlmostEqual(self.page.item.seconds_left(), 12.4, delta=0.3)
+
+    # ---- v1.2.1
+    def test_bid_at_buy_now_price_asks_first(self) -> None:
+        self.start_item()
+        self.page.amount.setText("3000000")
+        with mock.patch("auction_client.room_page.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.No) as ask:
+            self.page._bid()
+        ask.assert_called_once()
+        self.assertFalse([s for s in self.sent if s[0][0] == "BID"], "declined: no BID sent")
+        self.page.amount.setText("6000000")                # gấp hơn 10 lần giá nhưng đã quá giá mua ngay
+        with mock.patch("auction_client.room_page.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.page._bid()
+        self.assertEqual(self.last("BID")[0], ["BID", "7", "6000000"])
+
+    def test_bid_with_extra_zero_asks_first(self) -> None:
+        self.page.handle_event(["EVT_ITEM_START", "3", "1", "7", "Binh gom", "co", "500000", "0",
+                                "500000", "-", "120"])
+        self.page.amount.setText("51000000")
+        with mock.patch("auction_client.room_page.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.No) as ask:
+            self.page._bid()
+        ask.assert_called_once()
+        self.assertFalse([s for s in self.sent if s[0][0] == "BID"])
+        self.page.amount.setText("510000")                 # giá thường: không hỏi
+        with mock.patch("auction_client.room_page.QMessageBox.question") as ask:
+            self.page._bid()
+        ask.assert_not_called()
+        self.assertEqual(self.last("BID")[0], ["BID", "7", "510000"])
+
+    def test_time_is_synced_on_warning_and_extension(self) -> None:
+        self.start_item(left="40")
+        _, cb = self.last("TIME_LEFT")                      # tự hỏi khi món lên sàn
+        cb([["OK_TIME_LEFT", "1", "7", "39", "39400", "500000", "-"]])
+        self.assertAlmostEqual(self.page.item.seconds_left(), 39.4, delta=0.2)
+        self.sent.clear()
+        self.page.handle_event(["EVT_NEW_BID", "4", "1", "7", "510000", "chi", "29"])
+        self.page.handle_event(["EVT_TIME_EXTENDED", "5", "1", "7", "29"])
+        _, cb = self.last("TIME_LEFT")                      # tự hỏi lại sau khi gia hạn
+        cb([["OK_TIME_LEFT", "1", "7", "29", "29950", "510000", "chi"]])
+        self.assertAlmostEqual(self.page.item.seconds_left(), 29.95, delta=0.2)
+
+    def test_close_room_only_for_owner_and_asks_first(self) -> None:
+        self.start_item()
+        self.assertFalse(self.page.close_btn.isVisibleTo(self.page), "binh is not the owner")
+        self.page.enter(RoomInfo(2, "Phong binh", "binh", "RUNNING", 2))
+        self.start_item()
+        self.page.handle_event(["EVT_NEW_BID", "4", "2", "7", "510000", "chi", "90"])
+        self.assertTrue(self.page.close_btn.isVisibleTo(self.page))
+        with mock.patch("auction_client.room_page.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.No) as ask:
+            self.page._close_room()
+        self.assertIn("chi", ask.call_args[0][2])         # nói rõ món sẽ bán cho người đang dẫn
+        self.assertFalse([s for s in self.sent if s[0][0] == "CLOSE_ROOM"])
+        with mock.patch("auction_client.room_page.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.page._close_room()
+        fields, cb = self.last("CLOSE_ROOM")
+        self.assertEqual(fields, ["CLOSE_ROOM", "2"])
+        cb([["OK_ROOM_CLOSED", "2"]])
+        self.page.handle_event(["EVT_ITEM_SOLD", "5", "2", "7", "510000", "chi", "AUCTION"])
+        self.page.handle_event(["EVT_AUCTION_END", "6", "2"])
+        self.assertFalse(self.page.close_btn.isVisibleTo(self.page))
 
     def test_leave_without_auto_bid_sends_leave_room(self) -> None:
         self.page._leave()

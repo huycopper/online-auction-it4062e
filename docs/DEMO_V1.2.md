@@ -31,10 +31,14 @@ cd client
    rồi bấm Bắt đầu đấu giá.
 2. `binh` nhập trần 900.000, bấm "Bật tự động" → giá nhảy ngay lên 510.000 của `binh`.
 3. `chi` trả tay 600.000 → `binh` được trả hộ 610.000 ngay (log ghi "auto-bid trả hộ").
-4. `chi` bật auto-bid trần 850.000 → chỉ 1–2 dòng giá mới, `binh` thắng ở 860.000; `chi`
+4. `chi` bật auto-bid trần 850.000 → đúng 2 dòng giá mới (`chi` 840.000 rồi `binh` 850.000),
+   `binh` dẫn ở 850.000; `chi`
    thấy cảnh báo đỏ "Auto-bid đã dừng: giá đã vượt trần của bạn".
 5. `anh` (chủ phòng) không bật được auto-bid, ô bị tắt.
 6. `binh` bấm Rời phòng → hỏi xác nhận "Rời phòng sẽ hủy auto-bid".
+
+7. (v1.2.1) `chi` bật auto-bid trần đúng bằng trần còn lại của `binh` → `binh` vẫn dẫn: hòa
+   trần thì người đang dẫn thắng.
 
 ## 3. Làm mới thời gian
 
@@ -51,7 +55,17 @@ cd client
    thông báo không chặn việc gõ số tiền và bấm Trả giá.
 3. Tắt server (Ctrl+C) → thông báo đỏ dính "Mất kết nối"; bật lại → "Đã kết nối lại".
 
-## 5. Log
+## 5. Chủ phòng kết thúc phòng và chống bấm nhầm (v1.2.1)
+
+1. Trong 30 giây cuối, `binh` và `chi` trả tay luân phiên, mỗi lượt gia hạn về 30 giây. `anh`
+   (chủ phòng) bấm «Kết thúc phòng» → hộp thoại nói món sẽ bán cho người đang dẫn với giá hiện
+   tại → đồng ý: món bán ngay, các món còn chờ không bán, phòng «Đã kết thúc».
+2. `chi` gõ vào ô trả giá một số ≥ giá mua ngay rồi bấm Trả giá → hộp thoại hỏi "Lượt này sẽ MUA
+   NGAY…". Gõ thừa một số 0 (gấp hơn 10 lần giá hiện tại) → hộp thoại hỏi lại.
+3. Chạy server thứ hai trỏ vào cùng `./data` → in "Another server is already using data dir" và
+   thoát, dữ liệu không bị ghi đè.
+
+## 6. Log
 
 Mở `data/server.log`: có `CHAT len=…`, `autobid set …`, `autobid by=… amount=…`, và không có
 nội dung chat. `data/bids.txt` có các dòng kind `AUTO`.

@@ -7,6 +7,7 @@
 #include "auth.h"
 #include "autobid.h"
 #include "chat.h"
+#include "clock.h"
 #include "event.h"
 #include "item.h"
 #include "lobby.h"
@@ -50,6 +51,7 @@ static const struct {
     { "BUY_NOW",       2, 1, auction_cmd_buy_now },
     /* v1.2 */
     { "TIME_LEFT",       1, 1, auction_cmd_time_left },
+    { "CLOSE_ROOM",      2, 1, auction_cmd_close_room },
     { "CHAT",            2, 1, chat_cmd_send },
     { "AUTO_BID",        3, 1, autobid_cmd_set },
     { "AUTO_BID_CANCEL", 2, 1, autobid_cmd_cancel },
@@ -114,6 +116,30 @@ void dispatch_line(int ci, char *line)
 
     snprintf(user, sizeof user, "%s", c->username[0] ? c->username : "-");
     c->result[0] = '\0';
+
+    /*
+     * v1.2.1: xô token chống dồn request. Mỗi request tốn 1 token, xô hồi REQ_PER_SEC token mỗi
+     * giây, chứa tối đa REQ_BURST. Hết token thì E_RATE_LIMIT (request bị bỏ); nợ quá REQ_BURST
+     * thì đóng kết nối. ACK không tính (ở trên), PING không tính để giữ kết nối sống.
+     */
+    if (strcmp(f[0], "PING") != 0) {
+        msec_t now = clock_ms();
+
+        c->req_tokens += (double)(now - c->req_refill_at) * REQ_PER_SEC / 1000.0;
+        if (c->req_tokens > REQ_BURST)
+            c->req_tokens = REQ_BURST;
+        c->req_refill_at = now;
+        if (c->req_tokens < 1) {
+            c->req_tokens -= 1;
+            reply_err(ci, "E_RATE_LIMIT", "Too many requests, slow down");
+            if (c->req_tokens < -REQ_BURST) {
+                log_warn("%s request flood, closing", net_src(ci));
+                net_close_after_flush(ci);
+            }
+            return;
+        }
+        c->req_tokens -= 1;
+    }
     for (k = 0; k < ntable && strcmp(f[0], TABLE[k].name) != 0; k++)
         ;
 

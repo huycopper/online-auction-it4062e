@@ -24,7 +24,7 @@ void event_begin(line_t *l, int ri, const char *type)
 }
 
 /* <seconds_left> luôn tính theo đồng hồ lúc gửi, kể cả khi gửi lại hay gửi bù */
-static void send_one(int ci, const event_t *e, time_t now)
+static void send_one(int ci, const event_t *e, msec_t now)
 {
     char buf[MAX_LINE + 32];
     int n;
@@ -41,7 +41,7 @@ void event_commit(int ri, const line_t *l, int item_id, int has_secs)
 {
     room_t *r = &rooms[ri];
     event_t *e;
-    time_t now = time(NULL);
+    msec_t now = clock_ms();
     int i;
 
     if (l->overflow)
@@ -65,7 +65,7 @@ void event_commit(int ri, const line_t *l, int item_id, int has_secs)
         if (c->fd < 0 || c->kill || c->closing || c->room_id != r->id)
             continue;
         if (!relaxed && c->retry_at == 0) {
-            c->retry_at = now + ACK_TIMEOUT;
+            c->retry_at = now + (msec_t)ACK_TIMEOUT * 1000;
             c->retries = 0;
         }
         send_one(i, e, now);
@@ -85,7 +85,7 @@ int event_in_ring(int ri, int seq)
 
 void event_send_range(int ci, int ri, int from, int to)
 {
-    time_t now = time(NULL);
+    msec_t now = clock_ms();
     int s;
 
     for (s = from; s <= to; s++)
@@ -100,7 +100,8 @@ void event_member_reset(int ci, int acked)
 
     c->acked_seq = acked;
     c->retries = 0;
-    c->retry_at = (!relaxed && ri >= 0 && acked < rooms[ri].ev_seq) ? time(NULL) + ACK_TIMEOUT : 0;
+    c->retry_at = (!relaxed && ri >= 0 && acked < rooms[ri].ev_seq)
+                  ? clock_ms() + (msec_t)ACK_TIMEOUT * 1000 : 0;
 }
 
 void event_forget(int ci)
@@ -133,11 +134,16 @@ void event_on_ack(int ci, char **f, int nf)
     if (seq <= c->acked_seq)
         return;                         /* ACK lặp lại sau khi server gửi lại: bình thường */
     c->acked_seq = seq;
+    if (relaxed || seq == rooms[ri].ev_seq)
+        c->retry_at = 0;
+    else if (c->retries > 0)
+        c->retry_at = clock_ms();       /* đang gửi lại theo lô: client theo kịp, gửi lô kế ngay */
+    else
+        c->retry_at = clock_ms() + (msec_t)ACK_TIMEOUT * 1000;
     c->retries = 0;
-    c->retry_at = (relaxed || seq == rooms[ri].ev_seq) ? 0 : time(NULL) + ACK_TIMEOUT;
 }
 
-void event_tick(time_t now)
+void event_tick(msec_t now)
 {
     int i;
 
@@ -146,7 +152,7 @@ void event_tick(time_t now)
     for (i = 0; i < MAX_CLIENTS; i++) {
         client_t *c = &clients[i];
         room_t *r;
-        int ri;
+        int ri, last;
 
         if (c->fd < 0 || c->kill || c->closing || !c->retry_at || now < c->retry_at)
             continue;
@@ -173,16 +179,19 @@ void event_tick(time_t now)
             continue;
         }
         c->retries++;
-        log_info("%s resend events %d..%d (try %d/%d)", net_src(i), c->acked_seq + 1, r->ev_seq,
-                 c->retries, MAX_RETRIES);
-        event_send_range(i, ri, c->acked_seq + 1, r->ev_seq);
-        c->retry_at = now + ACK_TIMEOUT;
+        /* v1.2.1: chỉ gửi lại một lô, không dội cả phần tồn lên đường truyền đang yếu.
+         * Client ACK lô này thì lô sau được gửi lại ở lượt kế tiếp (sau ACK_TIMEOUT). */
+        last = r->ev_seq < c->acked_seq + RESEND_BATCH ? r->ev_seq : c->acked_seq + RESEND_BATCH;
+        log_info("%s resend events %d..%d of %d (try %d/%d)", net_src(i), c->acked_seq + 1, last,
+                 r->ev_seq, c->retries, MAX_RETRIES);
+        event_send_range(i, ri, c->acked_seq + 1, last);
+        c->retry_at = now + (msec_t)ACK_TIMEOUT * 1000;
     }
 }
 
-time_t event_next_retry(void)
+msec_t event_next_retry(void)
 {
-    time_t best = 0;
+    msec_t best = 0;
     int i;
 
     if (relaxed)

@@ -81,9 +81,6 @@ class ToastHost(QWidget):
         toast.set_content(level, title, text, sticky, timeout_ms)
         toast.show()
         self.relayout()
-        if level == "error" and key == "late":
-            from PySide6.QtWidgets import QApplication
-            QApplication.beep()
 
     def hide_toast(self, key: str) -> None:
         toast = self._toasts.pop(key, None)

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QLabel, QMainWindow, QMessageBox, QStackedWidget
 
 from .lobby_page import LobbyPage
 from .login_page import LoginPage
-from .models import RoomInfo, error_text
+from .models import RoomInfo, error_text, ping_level
 from .net import NetThread
 from .netmonitor import NetworkMonitor
 from .room_page import RoomPage
@@ -136,9 +136,13 @@ class MainWindow(QMainWindow):
             self.room_page.note("Mất kết nối. Đang thử kết nối lại…")
 
     def _on_rtt(self, rtt: float) -> None:
-        color = "#0f766e" if rtt < 0.3 else "#b45309" if rtt < 1.0 else "#b42318"
-        self.ping_label.setStyleSheet(f"color: {color}; font-weight: 600;")
-        self.ping_label.setText(f"Ping {rtt * 1000:.0f} ms")
+        # v1.2.1: huy hiệu xanh / vàng / đỏ theo ping (dưới 300 ms, dưới 1 giây, từ 1 giây trở lên)
+        level, bg = ping_level(rtt)
+        self.ping_label.setStyleSheet(f"background: {bg}; color: white; font-weight: 600; "
+                                      "border-radius: 9px; padding: 1px 10px;")
+        self.ping_label.setText(f"● Ping {rtt * 1000:.0f} ms")
+        self.ping_label.setToolTip({"good": "Mạng tốt", "fair": "Mạng hơi chậm",
+                                    "poor": "Mạng chậm"}[level])
         self.room_page.rtt = rtt
         self.monitor.on_rtt(rtt)
 

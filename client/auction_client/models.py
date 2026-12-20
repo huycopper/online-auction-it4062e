@@ -44,8 +44,23 @@ MAX_CHAT_BYTES = 500
 
 
 def deadline_from(seconds_left: int, rtt: float) -> float:
-    """Server gửi số giây còn lại. Event tới chậm khoảng nửa RTT, nên trừ đi phần đó."""
+    """Server gửi số giây còn lại (v1.2.1: làm tròn xuống, nên đồng hồ không bao giờ chạy quá
+    giờ thật). Event tới chậm khoảng nửa RTT, nên trừ đi phần đó. `rtt` ở đây là RTT thật của
+    đường truyền, không gồm độ trễ giả lập của --fake-delay-ms (chỉ làm chậm chiều gửi đi)."""
     return time.monotonic() + seconds_left - rtt / 2
+
+
+PING_GOOD = 0.3      # giây: dưới ngưỡng này huy hiệu ping màu xanh
+PING_FAIR = 1.0      # dưới ngưỡng này màu vàng, từ đây trở lên màu đỏ
+
+
+def ping_level(rtt: float) -> tuple[str, str]:
+    """RTT (giây) → (mức, màu nền) cho huy hiệu ping ở thanh trạng thái."""
+    if rtt < PING_GOOD:
+        return "good", "#15803d"
+    if rtt < PING_FAIR:
+        return "fair", "#ca8a04"
+    return "poor", "#b42318"
 
 
 def money(v: int) -> str:
@@ -73,6 +88,7 @@ ERROR_TEXT = {
     "E_NO_BUYNOW": "Vật phẩm này không mua ngay được.",
     "E_RATE_LIMIT": "Bạn gửi quá nhanh, chờ vài giây rồi thử lại.",
     "E_AUTO_MAX": "Trần tự động phải thấp hơn giá mua ngay.",
+    "E_LIMIT": "Bạn đã có 3 phòng chưa kết thúc. Vào một phòng cũ và bấm «Kết thúc phòng» trước.",
     "E_INTERNAL": "Lỗi server.",
     "E_DISCONNECTED": "Mất kết nối tới server.",
 }

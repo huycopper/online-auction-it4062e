@@ -48,8 +48,9 @@ class NetThread(QThread):
         self.room_id = 0
         self.last_seq = 0
         self.rtt = 0.0
-        # Chỉ để demo (--fake-delay-ms): mỗi request bị giữ lại ngần này giây trong luồng mạng
-        # trước khi gửi, giả làm đường truyền chậm. ACK không bị làm chậm.
+        # Chỉ để demo (--fake-delay-ms): mỗi request bị giữ lại ngần này giây trước khi gửi, giả
+        # làm đường truyền chậm. ACK không bị làm chậm. v1.2.1: không sleep() nữa; request được hẹn
+        # giờ gửi, trong lúc chờ luồng mạng vẫn đọc event và gửi ACK như thường.
         self.fake_delay = 0.0
         self._join_last = 0
         self._resume = (0, 0, None)   # (room_id, last_seq, epoch) lúc mất kết nối
@@ -110,10 +111,11 @@ class NetThread(QThread):
         last_send = time.monotonic()
         self._inflight_ids: list[int] = []
 
-        def send(fields: list[str], slow: bool = True) -> None:
+        delayed: list[str] | None = None     # request đang bị giữ lại bởi --fake-delay-ms
+        send_at = 0.0
+
+        def send(fields: list[str]) -> None:
             nonlocal last_send
-            if slow and self.fake_delay > 0:
-                time.sleep(self.fake_delay)         # luồng mạng, không bao giờ là luồng GUI
             sock.sendall(protocol.build(fields))
             last_send = time.monotonic()
 
@@ -134,7 +136,11 @@ class NetThread(QThread):
                         if fields[0] == "JOIN_ROOM":
                             self._join_last = int(fields[2])
                         sent_at = time.monotonic()        # trước khi gửi: RTT gồm cả độ trễ giả lập
-                        send(fields)
+                        if self.fake_delay > 0:
+                            delayed, send_at = fields, sent_at + self.fake_delay
+                            last_send = sent_at           # PING không bị hẹn chồng lên nhau
+                        else:
+                            send(fields)
                         inflight = {"id": req_id, "sent": sent_at, "lines": [], "stalled": False}
                         self._inflight_ids = [req_id] if req_id else []
                 else:
@@ -145,6 +151,13 @@ class NetThread(QThread):
                         inflight["stalled"] = True
                         self.stalled.emit(waited)
 
+                if delayed is not None:
+                    if time.monotonic() >= send_at:
+                        send(delayed)
+                        delayed = None
+                        sock.settimeout(0.2)
+                    else:
+                        sock.settimeout(max(0.005, min(0.2, send_at - time.monotonic())))
                 try:
                     chunk = sock.recv(65536)
                 except socket.timeout:
@@ -171,7 +184,7 @@ class NetThread(QThread):
                             inflight = None
                             self._inflight_ids = []
                 if need_ack and self.room_id:
-                    send(["ACK", self.room_id, self.last_seq], slow=False)
+                    send(["ACK", self.room_id, self.last_seq])
         except OSError as e:
             return f"Lỗi mạng: {e.strerror or e}"
         return "Đã dừng"

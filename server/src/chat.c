@@ -30,9 +30,9 @@ static int valid_text(const char *s)
 }
 
 /* Tối đa CHAT_BURST tin trong CHAT_WINDOW giây. Ô chat_ts[chat_idx] là tin cũ nhất trong vòng. */
-static int rate_limited(client_t *c, time_t now)
+static int rate_limited(client_t *c, msec_t now)
 {
-    if (c->chat_ts[c->chat_idx] != 0 && now - c->chat_ts[c->chat_idx] < CHAT_WINDOW)
+    if (c->chat_ts[c->chat_idx] != 0 && now - c->chat_ts[c->chat_idx] < (msec_t)CHAT_WINDOW * 1000)
         return 1;
     c->chat_ts[c->chat_idx] = now;
     c->chat_idx = (c->chat_idx + 1) % CHAT_BURST;
@@ -57,7 +57,7 @@ void chat_cmd_send(int ci, char **f, int nf)
         reply_err(ci, "E_NOT_IN_ROOM", "You are not in a room");
         return;
     }
-    if (rate_limited(c, now)) {
+    if (rate_limited(c, clock_ms())) {
         reply_err(ci, "E_RATE_LIMIT", "Too many messages, slow down");
         return;
     }

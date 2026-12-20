@@ -51,6 +51,24 @@ void autobid_clear_item(int item_id)
             slots[i].item_id = 0;
 }
 
+void autobid_clear_user_other_rooms(const char *user, int room_id)
+{
+    int i;
+
+    for (i = 0; i < MAX_AUTOBIDS; i++) {
+        int ii;
+
+        if (slots[i].item_id == 0 || strcmp(slots[i].user, user) != 0)
+            continue;
+        ii = item_find(slots[i].item_id);
+        if (ii < 0 || items[ii].room_id != room_id) {
+            log_info("item=%d autobid cancelled user=%s (joined room %d)", slots[i].item_id, user,
+                     room_id);
+            slots[i].item_id = 0;
+        }
+    }
+}
+
 void autobid_clear_user_room(const char *user, int room_id)
 {
     int i;
@@ -122,6 +140,27 @@ void autobid_resolve(int ri, int ii, time_t now)
         m = (y->max - p) / MIN_INCREMENT;
         ky = m % 2 == 1 ? m : m - 1;
         snprintf(ybidder, sizeof ybidder, "%s", y->user);
+
+        /*
+         * v1.2.1, luật hòa trần: người thách đấu có trần <= trần của người đang dẫn thì không
+         * bao giờ giành được vị trí dẫn. Chạy từng bước thì kết quả còn tùy (y - P) / INC chẵn
+         * hay lẻ; luật này bỏ sự may rủi đó. Y chỉ trả tới bước lẻ j lớn nhất mà L còn đáp
+         * được (j <= ky và j + 1 <= kx), L đáp j + 1. Không còn bước nào như vậy thì L giữ
+         * nguyên giá, auto-bid của Y vẫn còn (chạy tiếp nếu L hủy hoặc bị vượt).
+         */
+        if (xl && y->max <= xl->max) {
+            money_t j = ky < kx - 1 ? ky : kx - 1;
+
+            if (j < 1)
+                return;
+            log_info("room=%d item=%d autobid by=%s amount=%lld", rooms[ri].id, it->id, ybidder,
+                     p + j * MIN_INCREMENT);
+            auction_apply_bid(ri, ii, ybidder, p + j * MIN_INCREMENT, now, "AUTO");
+            log_info("room=%d item=%d autobid by=%s amount=%lld", rooms[ri].id, it->id, leader,
+                     p + (j + 1) * MIN_INCREMENT);
+            auction_apply_bid(ri, ii, leader, p + (j + 1) * MIN_INCREMENT, now, "AUTO");
+            continue;
+        }
 
         if (ky > kx) {
             log_info("room=%d item=%d autobid by=%s amount=%lld", rooms[ri].id, it->id, ybidder,

@@ -143,6 +143,28 @@ class NetThreadTest(unittest.TestCase):
         self.assertTrue(ack_at)
         self.assertLess(ack_at[0] - join_sent, 0.4, "ACK must not be delayed by --fake-delay-ms")
 
+    def test_events_are_acked_while_a_request_is_held_by_fake_delay(self) -> None:
+        """v1.2.1: --fake-delay-ms không còn sleep() trong luồng mạng, nên trong lúc một request
+        đang bị giữ, event vẫn được đọc và ACK ngay (trước đây ACK phải chờ hết độ trễ)."""
+        server = FakeServer()
+        t = self.start(server, fake_delay=1.5)
+        pump(1.0)
+        t.request(["JOIN_ROOM", "1", "0"])
+        pump(4.0, lambda: bool(self.log["response"]))
+        pump(0.3)
+        t.request(["LIST_ROOMS"])                      # bị giữ 1,5 giây
+        pump(0.3)
+        pushed = time.monotonic()
+        server._send("EVT_CHAT|2|1|anh|1700000000|xin chao")
+        pump(0.6)
+        acks = [ts for ts, line in server.received if line == "ACK|1|2"]
+        self.assertTrue(acks, "event must be ACKed while the request is still held")
+        self.assertLess(acks[0] - pushed, 0.4)
+        self.assertFalse([1 for _, line in server.received if line == "LIST_ROOMS"],
+                         "the held request must not be sent before its delay is over")
+        pump(1.5)
+        self.assertTrue([1 for _, line in server.received if line == "LIST_ROOMS"])
+
     def test_ping_interval_is_shorter_inside_a_room(self) -> None:
         server = FakeServer()
         t = self.start(server)

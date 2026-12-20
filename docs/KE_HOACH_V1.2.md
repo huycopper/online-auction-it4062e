@@ -657,7 +657,7 @@ Chạy cả `--server server/build-asan/server` và `--slow`: phải PASS, ASan 
 1. Server trong WSL, 4 client: An (chủ), Bình, Chi, Dũng (Dũng chạy `--fake-delay-ms 1500`).
 2. Chat chào nhau; Dũng vào muộn vẫn thấy lịch sử chat.
 3. An thêm 2 món, bắt đầu. Bình bật auto-bid 900.000; Chi trả tay 600.000 → thấy auto-bid của
-   Bình trả hộ ngay; Chi bật auto 850.000 → chỉ 2 dòng giá, Bình thắng 860.000.
+   Bình trả hộ ngay; Chi bật auto 850.000 → chỉ 2 dòng giá, Bình thắng 850.000 (Chi 840.000 rồi Bình 850.000).
 4. Dũng thấy toast mạng trễ; khi còn < 10 s thấy toast đỏ; bấm "Làm mới thời gian" →
    nhãn "Server: còn N s, đồng hồ máy bạn lệch …, đã chỉnh".
 5. Mở `data/server.log`: có `CHAT len=…`, `autobid by=…`, không có nội dung chat.

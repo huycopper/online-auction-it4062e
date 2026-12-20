@@ -14,5 +14,7 @@ void autobid_resolve(int ri, int ii, time_t now);
 
 void autobid_clear_item(int item_id);                          /* món đã đóng */
 void autobid_clear_user_room(const char *user, int room_id);   /* người dùng gửi LEAVE_ROOM */
+/* v1.2.1: người dùng vào phòng room_id thì auto-bid ở mọi phòng khác bị hủy */
+void autobid_clear_user_other_rooms(const char *user, int room_id);
 
 #endif

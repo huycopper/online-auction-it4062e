@@ -292,8 +292,8 @@ def run_v12(server: Server, slow: bool) -> None:
     r = e2.ok("TIME_LEFT")
     assert r[:3] == ["OK_TIME_LEFT", str(room), str(item)] and 114 <= int(r[3]) <= 120, r
     assert 114000 < int(r[4]) <= 120000 and r[5:] == ["500000", "-"], r
-    assert abs(int(r[3]) - int(r[4]) / 1000) <= 1, r                   # hai số khớp nhau
-    passed("TIME_LEFT: số giây, mili giây, giá và người dẫn")
+    assert int(r[3]) == int(r[4]) // 1000, r                           # v1.2.1: làm tròn xuống
+    passed("TIME_LEFT: số giây (làm tròn xuống), mili giây, giá và người dẫn")
 
     e1.err(f"AUTO_BID|{item}|600000", "E_PERMISSION")
     e2.err(f"AUTO_BID|{item}|505000", "E_BID_TOO_LOW")
@@ -557,7 +557,7 @@ def run(server: Server, slow: bool) -> None:
         c.ok(f"START_AUCTION|{room2}")
         b.event("EVT_ITEM_START")
         warn = b.event("EVT_TIME_WARNING", timeout=35)
-        assert warn[4] == "30", warn
+        assert warn[4] in ("29", "30"), warn            # v1.2.1: làm tròn xuống
         time.sleep(10)
         b.ok(f"BID|{it}|110000")
         bid = b.event("EVT_NEW_BID")
@@ -570,6 +570,7 @@ def run(server: Server, slow: bool) -> None:
         passed("cảnh báo lúc còn 30 giây, gia hạn khi trả giá, không cảnh báo lần hai, bán khi hết giờ")
 
     run_v12(server, slow)
+    run_v121(server, slow)
 
     section("Tắt server và bật lại (mục 11)")
     server.stop()
@@ -582,6 +583,159 @@ def run(server: Server, slow: bool) -> None:
     rows = a.req("LIST_ROOMS")
     assert rows[1][4] == "FINISHED", rows
     passed("EVT_KICKED|server shutdown, dữ liệu còn sau khi bật lại, epoch đổi")
+
+
+def run_v121(server: Server, slow: bool) -> None:
+    """Sửa lỗi v1.2.1: luật hòa trần, auto-bid khi sang phòng khác, khóa thư mục dữ liệu,
+    giới hạn chống lạm dụng, giới hạn số lần gia hạn (PROTOCOL.md v1.2.1)."""
+    P = server.port
+    section("v1.2.1: auto-bid hòa trần, sang phòng khác")
+    f1, f2, f3 = (Conn(P, f"fay{i}") for i in range(1, 4))
+    for i, conn in enumerate((f1, f2, f3), 1):
+        conn.ok(f"REGISTER|fay{i}|pw")
+        conn.ok(f"LOGIN|fay{i}|pw")
+    room = int(f1.ok("CREATE_ROOM|Phong v121")[1])
+    item = int(f1.ok(f"ADD_ITEM|{room}|Hoa tie|x|100000|0|120")[1])
+    for conn in (f2, f3):
+        conn.ok(f"JOIN_ROOM|{room}|0")
+    f1.ok(f"START_AUCTION|{room}")
+    drain(f1, f2, f3)
+    f2.ok(f"AUTO_BID|{item}|160000")
+    assert next_bids(f1, 1) == [("110000", "fay2")]
+    # Cùng trần 160000, (160000 - 110000) / 10000 = 5 là số lẻ: trước v1.2.1 người thách đấu thắng
+    f3.ok(f"AUTO_BID|{item}|160000")
+    assert next_bids(f1, 2) == [("140000", "fay3"), ("150000", "fay2")]
+    assert f2.ok("TIME_LEFT")[6] == "fay2"
+    assert f3.ok(f"AUTO_BID_STATUS|{item}")[2] == "160000"   # vẫn còn, chỉ không giành được dẫn
+    passed("hòa trần: người đang dẫn thắng 150000 dù số bước lẻ, auto-bid của người thua vẫn còn")
+
+    drain(f1, f2, f3)
+    f2.sock.shutdown(socket.SHUT_RDWR)                 # rớt mạng, auto-bid còn ở phòng cũ
+    f2.sock.close()
+    f2 = Conn(P, "fay2b")
+    f2.ok("LOGIN|fay2|pw")
+    f2.ok("CREATE_ROOM|Phong khac")                     # tạo phòng mới cũng là sang phòng khác
+    assert f2.ok(f"AUTO_BID_STATUS|{item}")[2] == "0"   # auto-bid ở phòng cũ đã bị hủy
+    drain(f1, f3)
+    f3.ok(f"BID|{item}|160000")
+    assert next_bids(f1, 1) == [("160000", "fay3")]
+    time.sleep(0.5)
+    assert f3.ok("TIME_LEFT")[6] == "fay3"              # không ai trả hộ fay2 nữa
+    f2.ok("LEAVE_ROOM")
+    passed("sang phòng khác thì auto-bid ở phòng cũ bị hủy, không trả hộ nữa")
+
+    section("v1.2.1: chống lạm dụng")
+    for i in range(2):                                  # fay2 đã có "Phong khac", thêm 2 phòng nữa
+        f2.ok(f"CREATE_ROOM|Phong spam {i}")
+        f2.ok("LEAVE_ROOM")
+    f2.err("CREATE_ROOM|Phong spam 2", "E_LIMIT")        # đã có 3 phòng chưa kết thúc
+    spam = [r for r in f2.req("LIST_ROOMS")[1:-1] if r[2] == "Phong spam 1"]
+    f2.ok(f"CLOSE_ROOM|{spam[0][1]}")                   # kết thúc một phòng thì tạo lại được
+    f2.ok("CREATE_ROOM|Phong spam 2")
+    f2.ok("LEAVE_ROOM")
+    passed("mỗi người tối đa 3 phòng chưa kết thúc: phòng thứ 4 bị E_LIMIT, CLOSE_ROOM giải phóng")
+
+    for _ in range(4):
+        f2.err("LOGIN|fay1|sai", "E_CREDENTIAL")
+    f2.err("LOGIN|fay1|sai", "E_CREDENTIAL")            # lần sai thứ 5: khóa 30 giây
+    f2.err("LOGIN|fay1|pw", "E_RATE_LIMIT")             # đúng mật khẩu cũng phải chờ
+    passed("sai mật khẩu 5 lần liên tiếp thì tài khoản bị khóa đăng nhập 30 giây")
+
+    for _ in range(5):
+        f2.err("LOGIN|nobody|x", "E_CREDENTIAL")
+    assert f2.closed_within(2), "connection with 10 failed logins must be closed"
+    passed("một kết nối sai 10 lần thì bị đóng")
+
+    g = Conn(P, "flood")
+    for _ in range(260):
+        g.send("LIST_ROOMS")
+    limited = 0
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        f = g._line(0.5)
+        if f is None:
+            break
+        if f[:2] == ["ERR", "E_RATE_LIMIT"]:
+            limited += 1
+    assert limited >= 20, limited
+    passed(f"dồn 260 request một lúc: {limited} request bị E_RATE_LIMIT")
+
+    h = Conn(P, "reg")
+    got = None
+    for i in range(25):
+        r = h.req(f"REGISTER|bulk{i:02d}|pw")[0]
+        if r[0] == "ERR":
+            got = r
+            break
+    assert got is not None and got[1] == "E_RATE_LIMIT", got
+    passed(f"một IP tạo tối đa 20 tài khoản mỗi giờ (bị chặn sau {i} tài khoản của phần này)")
+
+    code = subprocess.run([server.binary, str(server.port + 1), server.data],
+                          stderr=subprocess.PIPE, timeout=5).returncode
+    assert code == 1, code
+    passed("server thứ hai trên cùng thư mục dữ liệu thoát với mã 1 (server.lock)")
+
+    section("v1.2.1: chủ phòng kết thúc phòng (CLOSE_ROOM)")
+    drain(f1, f3)
+    f3.ok("LEAVE_ROOM")
+    f1.err("CLOSE_ROOM|abc", "E_INVALID")
+    f1.err("CLOSE_ROOM|99999", "E_NOT_FOUND")
+    f3.err(f"CLOSE_ROOM|{room}", "E_PERMISSION")
+    f3.ok(f"JOIN_ROOM|{room}|0")
+    drain(f1, f3)
+    # Phòng đang đấu: món của fay3 (dẫn 160000) bị chốt bán ngay, món còn chờ thành UNSOLD
+    assert f1.req(f"CLOSE_ROOM|{room}")[0] == ["OK_ROOM_CLOSED", str(room)]
+    sold = f3.event("EVT_ITEM_SOLD")
+    assert sold[3:] == [str(item), "160000", "fay3", "AUCTION"], sold
+    f3.event("EVT_AUCTION_END")
+    assert not any(e[0] == "EVT_ITEM_START" for e in f3.events), f3.events
+    f1.err(f"CLOSE_ROOM|{room}", "E_ROOM_STATE")
+    f3.err(f"BID|{item}|200000", "E_ROOM_STATE")
+    res = f3.req(f"ROOM_RESULT|{room}")
+    assert [r[3:6] for r in res[1:-1]] == [["SOLD", "160000", "fay3"]], res
+    passed("phòng đang đấu: OK_ROOM_CLOSED, món đang đấu bán cho người dẫn, EVT_AUCTION_END")
+
+    f3.ok("LEAVE_ROOM")
+    f1.ok("LEAVE_ROOM")
+    w = int(f1.ok("CREATE_ROOM|Phong cho")[1])
+    f1.ok(f"ADD_ITEM|{w}|Mon 1|x|100000|0|60")
+    f1.ok(f"ADD_ITEM|{w}|Mon 2|x|100000|0|60")
+    f3.ok(f"JOIN_ROOM|{w}|0")
+    f1.ok("LEAVE_ROOM")                                 # chủ phòng không cần ở trong phòng
+    drain(f1, f3)
+    f1.ok(f"CLOSE_ROOM|{w}")
+    f3.event("EVT_AUCTION_END")
+    rows = f1.req(f"LIST_ITEMS|{w}")
+    assert all(r[0] == "ITEM" and "UNSOLD" in r for r in rows[1:-1]), rows
+    f3.err(f"JOIN_ROOM|{w}|0", "E_IN_ROOM")
+    f1.err(f"START_AUCTION|{w}", "E_ROOM_STATE")
+    f3.ok("LEAVE_ROOM")
+    f3.err(f"JOIN_ROOM|{w}|0", "E_ROOM_STATE")
+    passed("phòng đang chờ: chủ phòng ở ngoài vẫn kết thúc được, mọi món thành UNSOLD")
+
+    if slow:
+        section("v1.2.1: 1 giây ân hạn sau khi đồng hồ về 0 (--slow), khoảng 65 giây")
+        g1 = int(f1.ok("CREATE_ROOM|Phong an han")[1])
+        gi = int(f1.ok(f"ADD_ITEM|{g1}|Dong ho cat|x|100000|0|60")[1])
+        f1.ok(f"ADD_ITEM|{g1}|Mon sau|x|100000|0|60")       # phòng còn món sau: lỗi là E_ITEM_CLOSED
+        late = Conn(P, "late")
+        late.ok("LOGIN|fay2|pw")
+        for conn in (f3, late):
+            conn.ok(f"JOIN_ROOM|{g1}|0")
+        f1.ok(f"START_AUCTION|{g1}")
+        drain(f1, f3, late)
+        time.sleep(int(f3.ok("TIME_LEFT")[4]) / 1000 + 0.4)   # đồng hồ đã về 0 được 0,4 giây
+        assert f3.ok("TIME_LEFT")[3:5] == ["0", "0"]
+        r = f3.req(f"BID|{gi}|110000")[0]
+        assert r[0] == "OK_BID", r                           # vẫn trong 1 giây ân hạn
+        assert f1.event("EVT_TIME_EXTENDED")[4] in ("29", "30")
+        drain(f1, f3, late)
+        time.sleep(int(late.ok("TIME_LEFT")[4]) / 1000 + 1.3)  # quá 0 thêm 1,3 giây
+        late.err(f"BID|{gi}|120000", "E_ITEM_CLOSED")
+        sold = f1.event("EVT_ITEM_SOLD", timeout=3)
+        assert sold[3:] == [str(gi), "110000", "fay3", "AUCTION"], sold
+        passed("lượt giá tới 0,4 giây sau khi đồng hồ về 0 vẫn được nhận và gia hạn; quá 1 giây thì chốt")
+        f1.ok(f"CLOSE_ROOM|{g1}")
 
 
 def main() -> int:

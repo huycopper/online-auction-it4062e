@@ -86,6 +86,9 @@ void room_cmd_join(int ci, char **f, int nf)
     }
 
     /* v1.1 (PROTOCOL.md mục 5): gửi bù nếu còn đủ event trong ring, không thì ảnh chụp */
+    /* v1.2.1: chỉ đấu giá ở phòng mình đang ngồi; auto-bid còn sót ở phòng cũ bị hủy */
+    autobid_clear_user_other_rooms(c->username, id);
+
     replay = last > 0 && last <= r->ev_seq && (last == r->ev_seq || event_in_ring(ri, last + 1));
     c->room_id = id;
     event_member_reset(ci, replay ? last : r->ev_seq);

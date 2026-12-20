@@ -1,9 +1,12 @@
 #include "storage.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "log.h"
 #include "proto.h"
@@ -17,11 +20,32 @@ static void path_of(char *out, size_t cap, const char *file)
     snprintf(out, cap, "%s/%s", data_dir, file);
 }
 
+static int lock_fd = -1;
+
 int storage_init(const char *dir)
 {
+    char path[600];
+
     snprintf(data_dir, sizeof data_dir, "%s", dir);
     if (mkdir(dir, 0755) < 0 && errno != EEXIST) {
         fprintf(stderr, "Cannot create data dir %s: %s\n", dir, strerror(errno));
+        return -1;
+    }
+    /*
+     * v1.2.1: mỗi thư mục dữ liệu chỉ một server. Hai server cùng ghi rooms.txt, items.txt thì
+     * server ghi sau xóa mất dữ liệu của server kia. flock() tự nhả khi tiến trình chết (kể cả
+     * crash), nên không bao giờ còn khóa "mồ côi". fd giữ mở tới khi server tắt.
+     */
+    path_of(path, sizeof path, "server.lock");
+    lock_fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (lock_fd < 0) {
+        fprintf(stderr, "Cannot open %s: %s\n", path, strerror(errno));
+        return -1;
+    }
+    if (flock(lock_fd, LOCK_EX | LOCK_NB) < 0) {
+        fprintf(stderr, "Another server is already using data dir %s (%s is locked)\n", dir, path);
+        close(lock_fd);
+        lock_fd = -1;
         return -1;
     }
     return 0;

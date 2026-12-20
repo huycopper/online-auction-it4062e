@@ -34,6 +34,36 @@ static int valid_username(const char *s)
     return 1;
 }
 
+/*
+ * v1.2.1: chống tạo tài khoản hàng loạt. Nhớ REGISTER_LOG lần đăng ký gần nhất (IP, giờ);
+ * một IP đã đăng ký REGISTER_PER_IP lần trong REGISTER_WINDOW giây thì bị từ chối.
+ */
+#define REGISTER_LOG 512
+
+static struct {
+    char   ip[INET6_ADDRSTRLEN];
+    msec_t at;
+} reg_log[REGISTER_LOG];
+static int reg_next;
+
+static int register_limited(const char *ip, msec_t now)
+{
+    int i, n = 0;
+
+    for (i = 0; i < REGISTER_LOG; i++)
+        if (reg_log[i].at && now - reg_log[i].at < (msec_t)REGISTER_WINDOW * 1000
+            && strcmp(reg_log[i].ip, ip) == 0)
+            n++;
+    return n >= REGISTER_PER_IP;
+}
+
+static void register_note(const char *ip, msec_t now)
+{
+    snprintf(reg_log[reg_next].ip, sizeof reg_log[reg_next].ip, "%s", ip);
+    reg_log[reg_next].at = now;
+    reg_next = (reg_next + 1) % REGISTER_LOG;
+}
+
 static int valid_password(const char *s)
 {
     size_t n = strlen(s);
@@ -62,6 +92,12 @@ void auth_register(int ci, char **f, int nf)
         reply_err(ci, "E_ALREADY_LOGGED", "Log out first");
         return;
     }
+    if (register_limited(clients[ci].ip, clock_ms())) {
+        log_warn("%s REGISTER refused: %d accounts from this address in %d s", net_src(ci),
+                 REGISTER_PER_IP, REGISTER_WINDOW);
+        reply_err(ci, "E_RATE_LIMIT", "Too many new accounts from this address, try later");
+        return;
+    }
     if (n_users >= MAX_USERS) {
         reply_err(ci, "E_INTERNAL", "Server is full");
         return;
@@ -86,6 +122,7 @@ void auth_register(int ci, char **f, int nf)
     u->created_at = time(NULL);
     u->online_client = -1;
     storage_save_users();
+    register_note(clients[ci].ip, clock_ms());
 
     line_begin(&l, "OK_REGISTER");      /* REGISTER không tự đăng nhập */
     reply(ci, &l);
@@ -95,9 +132,20 @@ void auth_login(int ci, char **f, int nf)
 {
     char *pass = f[2];
     int ui = user_find(f[1]), ok = 0, old;
+    msec_t now = clock_ms();
     line_t l;
 
     (void)nf;
+    /* v1.2.1: tài khoản đang bị khóa vì đoán mật khẩu thì không thử crypt() */
+    if (ui >= 0 && users[ui].locked_until > now) {
+        char msg[64];
+
+        memset(pass, 0, strlen(pass));
+        snprintf(msg, sizeof msg, "Too many failed logins, wait %lld seconds",
+                 (users[ui].locked_until - now + 999) / 1000);
+        reply_err(ci, "E_RATE_LIMIT", msg);
+        return;
+    }
     if (ui >= 0 && valid_password(pass)) {
         const char *h = crypt(pass, users[ui].pass_hash);
 
@@ -105,8 +153,19 @@ void auth_login(int ci, char **f, int nf)
     }
     memset(pass, 0, strlen(pass));
     if (!ok) {
+        if (ui >= 0 && ++users[ui].login_fails >= LOGIN_FAIL_LIMIT) {
+            users[ui].login_fails = 0;
+            users[ui].locked_until = now + (msec_t)LOGIN_LOCK_SECONDS * 1000;
+            log_warn("%s LOGIN for %s locked %d s after %d wrong passwords", net_src(ci),
+                     users[ui].username, LOGIN_LOCK_SECONDS, LOGIN_FAIL_LIMIT);
+        }
         /* Sai tên hay sai mật khẩu đều trả cùng một lỗi */
         reply_err(ci, "E_CREDENTIAL", "Invalid username or password");
+        if (++clients[ci].login_fails >= CONN_FAIL_LIMIT) {
+            log_warn("%s %d failed logins on one connection, closing", net_src(ci),
+                     CONN_FAIL_LIMIT);
+            net_close_after_flush(ci);
+        }
         return;
     }
     if (clients[ci].username[0]) {
@@ -128,6 +187,7 @@ void auth_login(int ci, char **f, int nf)
 
     snprintf(clients[ci].username, sizeof clients[ci].username, "%s", users[ui].username);
     users[ui].online_client = ci;
+    users[ui].login_fails = 0;
 
     line_begin(&l, "OK_LOGIN");
     line_str(&l, users[ui].username);

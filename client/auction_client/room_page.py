@@ -40,7 +40,9 @@ class RoomPage(QWidget):
         self.auto_max: int | None = None      # trần auto-bid của mình cho món đang đấu
         self._auto_stopped = False            # auto-bid vừa bị vượt trần: hiện cảnh báo đỏ
         self._last_manual = 0                 # giá của lượt trả tay gần nhất, để phân biệt với auto-bid
-        self._time_pending = False            # đang chờ OK_TIME_LEFT
+        self._time_pending = False            # đang chờ OK_TIME_LEFT của nút Làm mới
+        self._sync_pending = False            # v1.2.1: đang chờ OK_TIME_LEFT tự hỏi (_sync_time)
+        self._fill_min = False                # v1.2.1: điền giá tối thiểu khi OK_TIME_LEFT về
 
         # ---- đầu trang
         self.title = QLabel()
@@ -49,6 +51,10 @@ class RoomPage(QWidget):
         self.info.setStyleSheet("color: #5b6675;")
         result_btn = QPushButton("Kết quả phòng")
         result_btn.clicked.connect(self._room_result)
+        self.close_btn = QPushButton("Kết thúc phòng")    # v1.2.1: chỉ chủ phòng thấy
+        self.close_btn.setToolTip("Dừng phiên: món đang đấu bán cho người đang dẫn giá (nếu có), "
+                                  "các món còn chờ không bán")
+        self.close_btn.clicked.connect(self._close_room)
         leave_btn = QPushButton("Rời phòng")
         leave_btn.clicked.connect(self._leave)
         top = QHBoxLayout()
@@ -56,6 +62,7 @@ class RoomPage(QWidget):
         heading.addWidget(self.title)
         heading.addWidget(self.info)
         top.addLayout(heading, 1)
+        top.addWidget(self.close_btn)
         top.addWidget(result_btn)
         top.addWidget(leave_btn)
 
@@ -77,8 +84,6 @@ class RoomPage(QWidget):
         self.server_time = QLabel()
         self.server_time.setStyleSheet("color: #5b6675;")
         self.server_time.setWordWrap(True)
-        self.net_warning = QLabel()
-        self.net_warning.setStyleSheet("color: #b42318;")
         clock_box = QVBoxLayout()
         clock_row = QHBoxLayout()
         clock_row.addWidget(self.countdown)
@@ -134,7 +139,6 @@ class RoomPage(QWidget):
         item_layout.addWidget(self.item_name)
         item_layout.addWidget(self.item_desc)
         item_layout.addLayout(grid)
-        item_layout.addWidget(self.net_warning)
         item_layout.addLayout(bid_row)
         item_layout.addWidget(self.hint)
         item_layout.addLayout(auto_row)
@@ -238,6 +242,8 @@ class RoomPage(QWidget):
     def enter(self, room: RoomInfo) -> None:
         self.room = room
         self.item = None
+        self._sync_pending = False
+        self._fill_min = False
         self._reset_auto()
         self.server_time.clear()
         self.log.clear()
@@ -281,11 +287,10 @@ class RoomPage(QWidget):
             return
         if kind == "EVT_ITEM_START":
             self.item = ItemOnFloor(int(f[2]), int(f[3]), f[4], f[5], int(f[6]), int(f[7]), int(f[8]),
-                                    None if f[9] == "-" else f[9], deadline_from(int(f[10]), self.rtt))
+                                    None if f[9] == "-" else f[9], deadline_from(int(f[10]), self._link_rtt()))
             self.room.status = "RUNNING"
             self.server_time.clear()
             self._reset_auto()
-            self.win.monitor.on_new_item()
             if f[1] == "0":
                 self.note(f"Món đang đấu: «{f[4]}», giá hiện tại {money(int(f[8]))}.")
                 self._query_auto_status(self.item.item_id)
@@ -293,10 +298,11 @@ class RoomPage(QWidget):
                 self.note(f"Món «{f[4]}» lên sàn, khởi điểm {money(int(f[6]))}, {f[10]} giây.")
             self.amount.setText(str(self.item.min_bid()))
             self.refresh_items()
+            self._sync_time()
         elif kind == "EVT_NEW_BID" and self.item and self.item.item_id == int(f[3]):
             price, bidder = int(f[4]), f[5]
             self.item.current_price, self.item.leader = price, bidder
-            self.item.deadline = deadline_from(int(f[6]), self.rtt)
+            self.item.deadline = deadline_from(int(f[6]), self._link_rtt())
             who = "Bạn" if bidder == me else bidder
             by_auto = bidder == me and price != self._last_manual and self.auto_max is not None
             self.note(f"{who} trả {money(price)}" + (" (auto-bid trả hộ)." if by_auto else "."))
@@ -309,11 +315,13 @@ class RoomPage(QWidget):
             if not self.amount.hasFocus():
                 self.amount.setText(str(self.item.min_bid()))
         elif kind == "EVT_TIME_WARNING" and self.item:
-            self.item.deadline = deadline_from(int(f[4]), self.rtt)
+            self.item.deadline = deadline_from(int(f[4]), self._link_rtt())
             self.note("Còn 30 giây! Trả giá lúc này sẽ được gia hạn thêm 30 giây.")
+            self._sync_time()
         elif kind == "EVT_TIME_EXTENDED" and self.item:
-            self.item.deadline = deadline_from(int(f[4]), self.rtt)
+            self.item.deadline = deadline_from(int(f[4]), self._link_rtt())
             self.note("Gia hạn: đồng hồ quay về 30 giây.")
+            self._sync_time()
         elif kind == "EVT_ITEM_SOLD":
             how = "mua ngay" if f[6] == "BUYNOW" else "đấu giá"
             who = "Bạn" if f[5] == me else f[5]
@@ -340,6 +348,44 @@ class RoomPage(QWidget):
                 self.note(f"{f[3]} {'đã vào' if kind == 'EVT_USER_JOINED' else 'đã rời'} phòng.")
         self._refresh_view()
 
+    # ---- độ trễ (v1.2.1)
+    def _fake_delay(self) -> float:
+        return getattr(self.win.net, "fake_delay", 0.0)
+
+    def _link_rtt(self) -> float:
+        """RTT thật của đường truyền. --fake-delay-ms chỉ làm chậm chiều gửi, event không bị chậm."""
+        return max(0.0, self.rtt - self._fake_delay())
+
+    def _sync_time(self, fill_min: bool = False) -> None:
+        """Hỏi TIME_LEFT lặng lẽ (không đổi nhãn nút) để đồng hồ khớp server tới từng mili giây.
+        Gọi khi món lên sàn, khi còn 30 giây, sau mỗi lần gia hạn và sau lượt trả giá bị từ chối:
+        đúng lúc từng giây quan trọng. OK_TIME_LEFT có cả giá và người dẫn, nên cập nhật luôn.
+        fill_min: điền giá tối thiểu mới vào ô số tiền (sau E_BID_TOO_LOW). Nếu đang có một lượt hỏi
+        dở thì chỉ ghi nhớ cờ này, câu trả lời của lượt đó sẽ điền."""
+        self._fill_min = self._fill_min or fill_min
+        if self.item is None or self._sync_pending:
+            return
+        self._sync_pending = True
+        t0 = time.monotonic()
+        item_id = self.item.item_id
+
+        def done(lines: list[list[str]]) -> None:
+            self._sync_pending = False
+            f = lines[0]
+            item = self.item
+            if f[0] != "OK_TIME_LEFT" or item is None or item.item_id != int(f[2]) or item_id != item.item_id:
+                return
+            rtt = max(0.0, time.monotonic() - t0 - self._fake_delay())
+            item.deadline = time.monotonic() - rtt / 2 + int(f[4]) / 1000
+            item.current_price = int(f[5])
+            item.leader = None if f[6] == "-" else f[6]
+            if self._fill_min:
+                self._fill_min = False
+                self.amount.setText(str(item.min_bid()))
+            self._refresh_view()
+
+        self.win.send(["TIME_LEFT"], done)
+
     # ---- vẽ lại
     def _is_owner(self) -> bool:
         return self.room is not None and self.room.owner == self.win.username
@@ -353,11 +399,12 @@ class RoomPage(QWidget):
         self.info.setText(f"Chủ phòng {room.owner}{' (bạn)' if is_owner else ''} · "
                           f"{STATUS_VI.get(room.status, room.status)} · {room.member_count} người trong phòng")
         self.owner_box.setVisible(is_owner and room.status == "WAITING")
+        self.close_btn.setVisible(is_owner and room.status != "FINISHED")
         if item is None:
             self.item_name.setText("Chưa có món nào trên sàn" if room.status != "FINISHED"
                                    else "Phiên đấu giá đã kết thúc")
             for label in (self.item_desc, self.price, self.leader, self.start_price, self.buynow_price,
-                          self.countdown, self.net_warning, self.server_time):
+                          self.countdown, self.server_time):
                 label.clear()
         else:
             self.item_name.setText(f"#{item.item_id} · {item.name}")
@@ -385,7 +432,6 @@ class RoomPage(QWidget):
         """Đồng hồ đếm ngược theo time.monotonic(), đã bù nửa RTT (DATA_MODEL.md mục 10)."""
         item = self.item
         if item is None:
-            self.win.monitor.on_tick(None, False, self.rtt)
             return
         left = item.seconds_left()
         if left <= 0:
@@ -395,10 +441,6 @@ class RoomPage(QWidget):
             color = "#b42318" if left <= 30 else "#1b2430"
             self.countdown.setText(f"{item.shown_seconds()} giây")
             self.countdown.setStyleSheet(CLOCK_STYLE.format(color=color))
-        late = 0 < left < self.rtt / 2 + 0.3
-        self.net_warning.setText("Mạng chậm: lượt trả giá bây giờ có thể tới server khi đã hết giờ."
-                                 if late else "")
-        self.win.monitor.on_tick(left, not self._is_owner(), self.rtt)
 
     # ---- làm mới thời gian (TIME_LEFT)
     def refresh_time(self) -> None:
@@ -421,6 +463,7 @@ class RoomPage(QWidget):
                 self._refresh_view()
                 return
             rtt = time.monotonic() - t0
+            link_rtt = max(0.0, rtt - self._fake_delay())
             current = self.item
             server_left = int(f[4]) / 1000
             if current is None or current.item_id != int(f[2]):
@@ -429,7 +472,7 @@ class RoomPage(QWidget):
                 self._refresh_view()
                 return
             local_before = current.seconds_left()
-            current.deadline = time.monotonic() - rtt / 2 + server_left
+            current.deadline = time.monotonic() - link_rtt / 2 + server_left
             current.current_price = int(f[5])
             current.leader = None if f[6] == "-" else f[6]
             text = (f"Server: còn {int(f[3])} giây (lúc {time.strftime('%H:%M:%S')}, "
@@ -451,7 +494,19 @@ class RoomPage(QWidget):
         if value is None:
             QMessageBox.information(self, "Trả giá", "Nhập số tiền muốn trả.")
             return
-        self.win.send(["BID", self.item.item_id, value], self._after_bid)
+        item = self.item
+        # v1.2.1: trả giá từ giá mua ngay trở lên là mua ngay (P3), nên phải hỏi như nút Mua ngay
+        if item.buynow_price and value >= item.buynow_price:
+            if QMessageBox.question(self, "Trả giá", f"{money(value)} không thấp hơn giá mua ngay. Lượt này "
+                                    f"sẽ MUA NGAY «{item.name}» với giá {money(item.buynow_price)}. Tiếp tục?") \
+                    != QMessageBox.StandardButton.Yes:
+                return
+        elif value > 10 * max(item.current_price, MIN_INCREMENT):
+            if QMessageBox.question(self, "Trả giá", f"Bạn trả {money(value)}, gấp hơn 10 lần giá hiện tại "
+                                    f"{money(item.current_price)}. Có gõ thừa số 0 không? Vẫn trả?") \
+                    != QMessageBox.StandardButton.Yes:
+                return
+        self.win.send(["BID", item.item_id, value], self._after_bid)
 
     def _buy_now(self) -> None:
         if self.item is None:
@@ -465,6 +520,18 @@ class RoomPage(QWidget):
     def _after_bid(self, lines: list[list[str]]) -> None:
         if lines[0][0] == "ERR":
             self.note(f"Không thành công: {error_text(lines[0])}")
+            code = lines[0][1] if len(lines[0]) > 1 else ""
+            if code in ("E_BID_TOO_LOW", "E_ITEM_CLOSED") and self.item is not None:
+                # v1.2.1: có người trả trước mình. Server nói giá tối thiểu: hiện ngay, rồi hỏi
+                # TIME_LEFT để giá, người dẫn và đồng hồ khớp server mà không phải bấm Làm mới.
+                f = lines[0]
+                if code == "E_BID_TOO_LOW" and len(f) > 2 and f[2].startswith("Minimum bid is "):
+                    tail = f[2][len("Minimum bid is "):]
+                    if tail.isdigit():
+                        self.item.current_price = max(self.item.current_price, int(tail) - MIN_INCREMENT)
+                        self.amount.setText(tail)
+                        self._refresh_view()
+                self._sync_time(fill_min=code == "E_BID_TOO_LOW")
         elif lines[0][0] == "OK_BID":
             self._last_manual = int(lines[0][2])
         elif lines[0][0] == "OK_BUY_NOW":
@@ -663,6 +730,31 @@ class RoomPage(QWidget):
                          ["Vật phẩm", "Kết quả", "Giá cuối", "Người thắng", "Cách bán"], rows)
 
         self.win.send(["ROOM_RESULT", self.room.room_id], done)
+
+    def _close_room(self) -> None:
+        """v1.2.1: CLOSE_ROOM. Chủ phòng dừng phiên bất cứ lúc nào (thay cho giới hạn số lần gia hạn)."""
+        if self.room is None or not self._is_owner():
+            return
+        item = self.item
+        if item is not None and item.leader:
+            what = (f"Món đang đấu «{item.name}» sẽ được BÁN NGAY cho {item.leader} với giá "
+                    f"{money(item.current_price)}. ")
+        elif item is not None:
+            what = f"Món đang đấu «{item.name}» chưa ai trả giá, sẽ không bán được. "
+        else:
+            what = ""
+        if QMessageBox.question(self, "Kết thúc phòng", what + "Các món còn trong hàng đợi sẽ không "
+                                "được đấu. Phòng chuyển sang «Đã kết thúc». Tiếp tục?") \
+                != QMessageBox.StandardButton.Yes:
+            return
+
+        def done(lines: list[list[str]]) -> None:
+            if lines[0][0] != "OK_ROOM_CLOSED":
+                QMessageBox.warning(self, "Kết thúc phòng", error_text(lines[0]))
+            else:
+                self.note("Bạn đã kết thúc phòng.")
+
+        self.win.send(["CLOSE_ROOM", self.room.room_id], done)
 
     def _leave(self) -> None:
         if self.auto_max is not None:

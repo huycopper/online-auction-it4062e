@@ -1,9 +1,12 @@
-# OAP — Online Auction Protocol v1.2
+# OAP — Online Auction Protocol v1.2.1
 
 Application-layer protocol for the Online Auction project (Topic 3, IT4062E).
 Built directly on raw TCP sockets. No third-party socket library is used.
 
-> **Trạng thái: v1.2** ngày 19/12/2026. v1.2 chỉ **thêm** lệnh, event và mã lỗi, không đổi
+> **Trạng thái: v1.2.1** ngày 20/12/2026: sửa lỗi đồng hồ, luật hòa trần auto-bid, giới hạn
+> chống lạm dụng, lệnh `CLOSE_ROOM` cho chủ phòng (mục 15). Chỉ **thêm** lệnh `CLOSE_ROOM` và
+> mã lỗi `E_LIMIT`; mọi message của v1.1 và v1.2 giữ nguyên format.
+> **v1.2** ngày 19/12/2026. v1.2 chỉ **thêm** lệnh, event và mã lỗi, không đổi
 > format message nào của v1.1: chat trong phòng, auto-bid, `TIME_LEFT` (nút làm mới thời gian)
 > (mục 7, 10). Bản chốt trước là v1.1 (30/11/2026): cơ chế bảo đảm mọi thành viên nhận được
 > event và gửi lại khi mất (mục 8, 11). Các thay đổi xem mục 15.
@@ -131,7 +134,8 @@ không dựa vào `<message>`.
 | `E_BID_TOO_LOW` | Giá trả thấp hơn giá hiện tại + 10000 |
 | `E_SELF_BID` | Đang giữ giá cao nhất, không tự trả giá tiếp |
 | `E_NO_BUYNOW` | Vật phẩm không có giá mua ngay, hoặc giá đấu đã đạt giá mua ngay |
-| `E_RATE_LIMIT` | Gửi chat quá nhanh (v1.2) |
+| `E_RATE_LIMIT` | Gửi chat quá nhanh (v1.2). Từ v1.2.1 còn dùng cho: dồn request quá nhanh, tạo quá nhiều tài khoản từ một IP, tài khoản đang bị khóa đăng nhập, quá nhiều kết nối từ một IP (mục 11) |
+| `E_LIMIT` | Đã có đủ `MAX_OPEN_ROOMS = 3` phòng chưa kết thúc (v1.2.1) |
 | `E_AUTO_MAX` | Trần auto-bid không được ≥ giá mua ngay (v1.2) |
 | `E_INTERNAL` | Lỗi server |
 
@@ -182,9 +186,11 @@ S → C : OK_REGISTER
       | ERR|E_EXISTS|Username already taken
       | ERR|E_INVALID|...
       | ERR|E_ALREADY_LOGGED|Log out first
+      | ERR|E_RATE_LIMIT|Too many new accounts from this address, try later      (v1.2.1)
 
 C → S : LOGIN|<username>|<password>
 S → C : OK_LOGIN|<username>|<epoch>
+      | ERR|E_RATE_LIMIT|Too many failed logins, wait <n> seconds               (v1.2.1)
       | ERR|E_CREDENTIAL|Invalid username or password
       | ERR|E_ALREADY_LOGGED|This connection is already logged in
 
@@ -193,6 +199,12 @@ S → C : OK_LOGOUT
 ```
 
 - `REGISTER` không tự đăng nhập. Client gửi `LOGIN` sau đó.
+- **Chống tạo tài khoản hàng loạt (v1.2.1):** mỗi địa chỉ IP tạo tối đa `REGISTER_PER_IP = 20`
+  tài khoản trong `REGISTER_WINDOW = 3600` giây. Kiểm tra sau `E_ALREADY_LOGGED`.
+- **Chống đoán mật khẩu (v1.2.1):** sai mật khẩu `LOGIN_FAIL_LIMIT = 5` lần liên tiếp thì tài
+  khoản bị khóa đăng nhập `LOGIN_LOCK_SECONDS = 30` giây: mọi `LOGIN` vào tài khoản đó (kể cả
+  đúng mật khẩu) nhận `E_RATE_LIMIT`, kiểm tra trước cả mật khẩu. Đăng nhập đúng thì bộ đếm về 0.
+  Một kết nối sai `CONN_FAIL_LIMIT = 10` lần (bất kể tài khoản nào) thì bị đóng sau khi gửi hết.
 - Mọi request khác `REGISTER` / `LOGIN` / `PING` khi chưa đăng nhập → `ERR|E_AUTH`.
 - **`<epoch>` (v1.1)** là Unix timestamp lúc server khởi động, đổi mỗi lần server
   khởi động lại. Số thứ tự event (`ev_seq`, mục 8) chỉ nằm trong RAM, nên client
@@ -243,6 +255,7 @@ C → S : CREATE_ROOM|<name>
 S → C : OK_ROOM_CREATED|<room_id>
       | ERR|E_IN_ROOM|Leave your current room first
       | ERR|E_INVALID|...
+      | ERR|E_LIMIT|You already have 3 open rooms                    (v1.2.1)
 
 C → S : JOIN_ROOM|<room_id>|<last_seq>
 S → C : OK_JOINED|<room_id>|<name>|<owner>|<status>|<member_count>|<ev_seq>|<replay>
@@ -257,6 +270,10 @@ S → C : OK_LEFT
 
 - **Mỗi client chỉ ở một phòng** tại một thời điểm. Đang ở phòng nào (kể cả
   chính phòng đó) mà gửi `JOIN_ROOM` → `E_IN_ROOM`.
+- **Giới hạn phòng (v1.2.1):** mỗi người là chủ tối đa `MAX_OPEN_ROOMS = 3` phòng `WAITING`
+  hoặc `RUNNING` cùng lúc, để một người không chiếm hết `MAX_ROOMS` phòng của server.
+- **Sang phòng khác hủy auto-bid (v1.2.1):** `CREATE_ROOM` hoặc `JOIN_ROOM` vào phòng X thì mọi
+  auto-bid của người đó ở phòng khác X bị xóa (mục 10.2). Vào lại chính phòng cũ thì giữ nguyên.
 - **Người tạo phòng tự vào phòng (P9).** Sau `OK_ROOM_CREATED`, người tạo đã ở
   trong phòng, không cần gửi `JOIN_ROOM`. Phòng mới có `ev_seq = 0`, người tạo bắt
   đầu với `last_seq = 0`.
@@ -290,6 +307,30 @@ Server so `<last_seq>` với bộ đếm `ev_seq` hiện tại của phòng (m�
   vẫn còn. Chủ phòng vào lại được và vẫn quản lý được.
 - **Phòng chuyển `FINISHED`:** thành viên vẫn ở trong phòng cho tới khi gửi
   `LEAVE_ROOM`.
+
+### Chủ phòng kết thúc phòng (v1.2.1)
+
+```
+C → S : CLOSE_ROOM|<room_id>
+S → C : OK_ROOM_CLOSED|<room_id>
+      | ERR|E_INVALID|room_id must be a number
+      | ERR|E_NOT_FOUND|Room not found
+      | ERR|E_PERMISSION|Only the room owner can close the room
+      | ERR|E_ROOM_STATE|Room has finished
+        → (EVT_ITEM_SOLD | EVT_ITEM_UNSOLD của món đang đấu) → EVT_AUCTION_END cho cả phòng
+```
+
+- Chỉ chủ phòng, ở trạng thái `WAITING` hoặc `RUNNING`. Chủ phòng **không cần** đang ở trong
+  phòng. Thứ tự kiểm tra như liệt kê.
+- Phòng `RUNNING`: món đang đấu được chốt **ngay** như khi hết giờ: có người dẫn thì bán cho
+  người dẫn với giá hiện tại (`EVT_ITEM_SOLD`, reason `AUCTION`), chưa ai trả thì
+  `EVT_ITEM_UNSOLD`. Auto-bid của món đó bị xóa. Món kế tiếp **không** lên sàn.
+- Mọi món `PENDING` còn lại của phòng chuyển `UNSOLD` (không có event riêng; xem
+  `ROOM_RESULT` hoặc `LIST_ITEMS`).
+- Phòng chuyển `FINISHED`, lưu file, rồi `EVT_AUCTION_END` (chốt trước, báo sau). Thứ tự:
+  `OK_ROOM_CLOSED` → event của món → `EVT_AUCTION_END`.
+- Đây là cách dừng một món bị hai người trả luân phiên kéo dài (mục 7), và cách giải phóng chỗ
+  khi đã có đủ `MAX_OPEN_ROOMS` phòng chưa kết thúc.
 
 ---
 
@@ -412,12 +453,32 @@ Khi có BID hợp lệ và (deadline - now) <= 30:
     → EVT_NEW_BID rồi EVT_TIME_EXTENDED
 ```
 
-- **BID chỉ hợp lệ nếu server đọc được nó trước deadline (P12).** Khi xử lý
-  `BID` hoặc `BUY_NOW`, server kiểm tra `now >= deadline` trước tiên. Nếu đã quá
-  giờ, server đóng món (gửi event như mục "Khi hết giờ"), rồi trả
-  `E_ITEM_CLOSED` cho lượt đó.
-- `seconds_left` trong event = số giây còn lại, làm tròn lên, tính theo đồng hồ
-  server (P4). Client tự tính deadline = giờ máy client + `seconds_left`.
+- **BID hợp lệ nếu nó tới server trước `deadline + BID_GRACE_MS` (P12, v1.2.1).**
+  `BID_GRACE_MS = 1000`. Mỗi dòng lệnh được đóng **mốc tới** (arrival stamp): giờ
+  `CLOCK_MONOTONIC` lúc `select()` báo có dữ liệu, không phải lúc server xử lý tới dòng đó.
+  Nếu `select()` trả về ngay (≤ 2 ms, tức là dữ liệu đã nằm chờ sẵn) thì lấy mốc lúc bắt đầu
+  gọi `select()`. Server đọc hết các socket trước rồi mới chạy hẹn giờ đóng món, nên một lượt
+  trả giá đã tới trong cùng vòng lặp không bị đóng món "chen trước". Khi xử lý `BID` hoặc
+  `BUY_NOW`, server kiểm tra `mốc tới >= deadline + BID_GRACE_MS` trước tiên. Nếu đã quá,
+  server đóng món (gửi event như mục "Khi hết giờ"), rồi trả `E_ITEM_CLOSED` cho lượt đó.
+  Hẹn giờ cũng chỉ đóng món khi `now >= deadline + BID_GRACE_MS`.
+  - 1 giây ân hạn bù cho cả hai nguồn trễ: server bận xử lý hàng đợi, và mạng chậm (một lượt
+    bấm lúc đồng hồ client còn 1 giây, tới server sau 0 tới 1 giây vẫn được tính).
+  - Client không cần biết ân hạn: đồng hồ vẫn về 0 đúng `deadline`, rồi hiện "Đang chốt…".
+    Lượt trả giá hợp lệ trong ân hạn gia hạn món như bình thường (`deadline = now + 30000`).
+  - Không tin giờ do client gửi lên: client có thể sửa giờ máy. Mốc tới là của server.
+- `seconds_left` trong event = số giây còn lại, **làm tròn xuống** (v1.2.1; trước đó làm tròn
+  lên), tính theo đồng hồ server (P4). Client tự tính deadline = giờ máy client + `seconds_left`.
+  Làm tròn lên khiến đồng hồ client chạy dư tới gần 1 giây: người dùng còn thấy "1 giây" và bấm
+  trả giá khi server đã đóng món. Làm tròn xuống thì đồng hồ client không bao giờ dư; muốn chính
+  xác tới mili giây thì dùng `TIME_LEFT`.
+- **Đồng hồ đơn điệu (v1.2.1):** mọi hẹn giờ của server (deadline, cảnh báo 30 giây, gửi lại
+  event, im lặng 30 giây, đóng kết nối, chống spam) tính bằng mili giây theo `CLOCK_MONOTONIC`.
+  Đồng hồ này không nhảy khi NTP chỉnh giờ hay WSL thức dậy sau khi máy ngủ. Giờ thật
+  (`time(NULL)`) chỉ dùng cho mốc ghi file, log và field hiển thị (`<sent_at>`, `<ended_at>`).
+- **Gia hạn không giới hạn số lần.** Mỗi lần gia hạn đặt `deadline = now + 30000 ms` (v1.2.1: đủ
+  30 giây, không mất phần lẻ của giây). Hai người trả luân phiên có thể giữ món mở rất lâu (mỗi
+  lượt tốn ít nhất 10000); chủ phòng là người quyết định dừng, bằng `CLOSE_ROOM` (mục 5, v1.2.1).
 
 ### Làm mới thời gian (v1.2)
 
@@ -434,6 +495,8 @@ S → C : OK_TIME_LEFT|<room_id>|<item_id>|<seconds_left>|<ms_left>|<current_pri
   → `E_ROOM_STATE`.
 - `<seconds_left>` như trong event. `<ms_left>` là số mili giây còn lại (≥ 0), để client chỉnh
   đồng hồ chính xác. `<leader>` là `-` nếu chưa ai trả giá.
+- Client v1.2.1 tự gửi `TIME_LEFT` khi món lên sàn, khi nhận `EVT_TIME_WARNING` và sau mỗi
+  `EVT_TIME_EXTENDED`, để đồng hồ khớp server tới mili giây đúng lúc từng giây quan trọng.
 - **Không** chốt món trong lệnh này dù đã quá giờ: trả `0`, vòng `select()` kế tiếp sẽ chốt
   và gửi event như thường. Không sinh event, không ghi file.
 - Client hiển thị đúng con số server trả về và đặt lại đồng hồ đếm ngược theo nó.
@@ -502,7 +565,8 @@ chưa. Chỉ chính client mới xác nhận được.
 - Event của phòng gửi cho **mọi thành viên của phòng tại lúc event được tạo**, kể cả
   người gây ra nó. Nhờ vậy dãy số mỗi thành viên nhận được luôn liền mạch.
 - Server giữ ít nhất `EVENT_RING` event gần nhất của mỗi phòng để gửi lại. Từ v1.2
-  `EVENT_RING = 256` (chat làm phòng sinh nhiều event hơn).
+  `EVENT_RING = 256` (chat làm phòng sinh nhiều event hơn); từ v1.2.1 `EVENT_RING = 1024`, vì
+  20 người chat ở mức tối đa đã sinh 10 event mỗi giây.
 - `ev_seq = 0` chỉ dùng cho ảnh chụp trạng thái khi vào phòng (mục 5): không thuộc
   dãy số, không `ACK`.
 
@@ -546,8 +610,12 @@ Khi nhận ACK|room|n hợp lệ, với acked_seq < n <= ev_seq của phòng:
 Khi now >= retry_at:
     retries = MAX_RETRIES                  → đóng kết nối (như mất kết nối, mục 11)
     event acked_seq + 1 đã ra khỏi ring    → đóng kết nối; vào lại sẽ nhận ảnh chụp
-    ngược lại → gửi lại các event acked_seq + 1 … ev_seq
+    ngược lại → gửi lại các event acked_seq + 1 … min(ev_seq, acked_seq + RESEND_BATCH)
                 retries = retries + 1, retry_at = now + ACK_TIMEOUT
+
+v1.2.1: RESEND_BATCH = 32. Gửi lại theo lô thay vì dội cả phần tồn lên đường truyền đang yếu.
+Khi nhận ACK tiến lên trong lúc đang gửi lại (retries > 0) mà vẫn còn thiếu, lô kế tiếp được
+gửi ngay (retry_at = now) thay vì chờ thêm ACK_TIMEOUT.
 ```
 
 - Client không trả lời gì thì bị đóng kết nối sau khoảng **12 giây**: gửi lại 3 lần,
@@ -673,15 +741,23 @@ Thứ tự kiểm tra của `AUTO_BID`: `E_INVALID` → `E_NOT_IN_ROOM` → `E_R
    10000 mà tính thẳng kết quả của chuỗi "+10000 luân phiên" rồi chỉ phát **1 hoặc 2**
    `EVT_NEW_BID`. Kết quả (giá cuối, người dẫn, người bị loại) giống hệt chạy từng bước.
    Gọi `P` là giá hiện tại, `L` người đang dẫn (trần `x` nếu có auto-bid, ngược lại `x = P`),
-   `Y` người thách đấu có trần `y` cao nhất (hòa: đặt sớm hơn thắng). Với `INC = 10000`,
+   `Y` người thách đấu có trần `y` cao nhất (hòa giữa các người thách đấu: đặt sớm hơn được
+   chọn). Với `INC = 10000`,
    `kx` = số chẵn lớn nhất ≤ `(x - P) / INC`, `ky` = số lẻ lớn nhất ≤ `(y - P) / INC`:
    - `ky > kx`: `Y` thắng, một lượt giá `P + (kx + 1) * INC` của `Y`.
    - ngược lại: hai lượt, `Y` trả `P + ky * INC` rồi `L` trả `P + (ky + 1) * INC`, `L` thắng.
-   Hòa trần giữa người đang dẫn và người thách đấu thì **người đang dẫn thắng**.
+   **Luật hòa trần (v1.2.1):** nếu `L` có auto-bid và `y ≤ x` thì `L` **luôn thắng**. `Y` trả tới
+   bước lẻ `j = min(ky, kx - 1)` (bước lớn nhất mà `L` còn đáp được), rồi `L` trả bước `j + 1`;
+   `j < 1` thì không ai trả gì, `L` giữ giá. Auto-bid của `Y` không bị xóa (chưa bị vượt trần),
+   nó chạy tiếp nếu `L` hủy hoặc bị người khác vượt. Trước v1.2.1 công thức chạy từng bước làm
+   `Y` thắng khi `(y - P) / INC` là số lẻ, trái với câu "người đang dẫn thắng" của v1.2.
+   Ví dụ: `P = 110000`, `L` trần 160000, `Y` đặt trần 160000 → `Y` 140000, `L` 150000, `L` dẫn.
 5. Kích hoạt ngay sau mỗi lượt giá hợp lệ (tay hoặc tự động) và ngay sau `OK_AUTO_BID`.
 6. Auto-bid **vẫn chạy khi người đặt mất kết nối** (như lượt giá đã trả, mục 11). Bị xóa
    khi: `AUTO_BID_CANCEL`; người đặt gửi `LEAVE_ROOM` (mất kết nối hay `LOGOUT` thì **không**
-   xóa); món đóng (bán, mua ngay, không bán được); bị vượt trần.
+   xóa); người đặt `CREATE_ROOM` hoặc `JOIN_ROOM` sang phòng khác (v1.2.1: trước đó auto-bid vẫn
+   trả hộ ở phòng cũ trong khi người đặt đang ở phòng khác và không thấy gì); món đóng (bán, mua
+   ngay, không bán được); bị vượt trần.
 7. **Không có event riêng báo "auto-bid đã hết"** (đóng `EVT_OUTBID` theo phương án B ở mục 14).
    Client tự suy ra từ `EVT_NEW_BID`: món của mình, người dẫn không phải mình,
    `price + 10000 > trần` của mình. Sau khi kết nối lại, client hỏi `AUTO_BID_STATUS`.
@@ -692,9 +768,15 @@ Thứ tự kiểm tra của `AUTO_BID`: `E_INVALID` → `E_NOT_IN_ROOM` → `E_R
 ### 10.3 Cảnh báo mạng trễ (chỉ phía client)
 
 Không có message mới. Client đo RTT bằng `PING` (5 giây một lần khi đang ở phòng) và bằng
-mọi response; hiện thông báo nổi không chặn thao tác khi RTT ≥ 1 giây, khi sắp hết giờ mà
-RTT đủ lớn để lượt trả giá tới trễ, khi một request chờ quá 3 giây, khi nhận event bị gửi lại
-(dấu hiệu mất gói), và khi mất hoặc có lại kết nối.
+mọi response. Thanh trạng thái có **huy hiệu ping** (v1.2.1): xanh khi RTT < 300 ms, vàng khi
+< 1 giây, đỏ khi ≥ 1 giây. Client hiện thông báo nổi không chặn thao tác khi RTT ≥ 1 giây,
+khi một request chờ quá 3 giây, khi nhận event bị gửi lại (dấu hiệu mất gói), và khi mất hoặc
+có lại kết nối. v1.2.1 bỏ cảnh báo "sắp hết giờ mà mạng chậm" vì server đã có 1 giây ân hạn
+(mục 7).
+
+Khi `BID` bị `E_BID_TOO_LOW` (có người trả trước), client điền ngay giá tối thiểu trong lỗi
+vào ô số tiền, rồi tự gửi `TIME_LEFT` để cập nhật giá, người dẫn và đồng hồ mà không cần bấm
+Làm mới. Sau `E_ITEM_CLOSED` client cũng tự gửi `TIME_LEFT`.
 
 ---
 
@@ -712,6 +794,22 @@ RTT đủ lớn để lượt trả giá tới trễ, khi một request chờ qu
   `UNSOLD`. Server ghi việc này vào log. Chi tiết ở `DATA_MODEL.md` mục 6. Mọi bộ đếm
   `ev_seq` bắt đầu lại từ 0 và `<epoch>` đổi, nên client phải vào lại phòng với
   `last_seq = 0`.
+
+- **Một thư mục dữ liệu chỉ một server (v1.2.1):** server giữ khóa `flock()` trên
+  `<data_dir>/server.lock` suốt lúc chạy. Server thứ hai trỏ vào cùng thư mục thì in lỗi và thoát
+  với mã 1, không đụng vào dữ liệu. Khóa tự nhả khi tiến trình chết, kể cả khi crash. Trước đó
+  hai server cùng thư mục ghi đè `users.txt`, `rooms.txt` của nhau. Hai server trên hai thư mục
+  khác nhau là hai nhà đấu giá riêng: phòng số 1 bên này không phải phòng số 1 bên kia, client
+  nối lại vào server khác (cùng host:port) nhận `<epoch>` khác nên vào lại bằng ảnh chụp.
+
+### Chống lạm dụng (v1.2.1)
+
+- **Dồn request:** mỗi kết nối có một xô `REQ_BURST = 200` token, hồi `REQ_PER_SEC = 40` token
+  mỗi giây. Mỗi request tốn 1 token (`ACK` và `PING` không tốn). Hết token thì request bị bỏ và
+  nhận `ERR|E_RATE_LIMIT|Too many requests, slow down`; nợ quá 200 token thì bị đóng kết nối.
+- **Số kết nối:** tối đa `MAX_CONN_PER_IP = 32` kết nối cùng lúc từ một IP. Kết nối thứ 33 nhận
+  `ERR|E_RATE_LIMIT|Too many connections from this address` rồi bị đóng ngay.
+- Tài khoản và phòng: mục 4 và mục 5.
 
 ### Heartbeat (v1.1)
 
@@ -888,12 +986,30 @@ Dòng số 45 có `seconds_left = 97` vì server tính lại theo đồng hồ l
 | P16 | Đã chọn `crypt()` có sẵn của hệ thống (`DATA_MODEL.md` mục 7). Cần thầy xác nhận được phép dùng | Hỏi thầy ở Checkpoint 1 |
 | — | ~~Luật chi tiết của chat và auto-bid~~ | Đã chốt ở v1.2 (mục 10) |
 | — | ~~`EVT_OUTBID`~~ | Đã chốt ở v1.2: chọn phương án B, bỏ event này, client tự suy ra từ `EVT_NEW_BID` (mục 10.2, luật 7) |
-| — | Các hằng số `ACK_TIMEOUT` 3 s, `MAX_RETRIES` 3, `PING_INTERVAL` 10 s, `IDLE_TIMEOUT` 30 s, `EVENT_RING` 256, `CLOSE_FLUSH_TIMEOUT` 2 s là giá trị đề xuất | Chỉnh sau khi chạy thử |
+| — | Các hằng số `ACK_TIMEOUT` 3 s, `MAX_RETRIES` 3, `PING_INTERVAL` 10 s, `IDLE_TIMEOUT` 30 s, `EVENT_RING` 1024, `CLOSE_FLUSH_TIMEOUT` 2 s là giá trị đề xuất | Chỉnh sau khi chạy thử |
 | — | Cơ chế ở mục 8 và 11 đã đủ yêu cầu "mọi người phải nhận được, phát hiện được ai chưa nhận và gửi lại" của thầy chưa | Hỏi thầy ở Checkpoint 2 |
 
 ---
 
 ## 15. Lịch sử thay đổi
+
+### v1.2.1 — 20/12/2026
+
+Sửa lỗi sau khi rà soát v1.2 (đồng hồ, độ trễ, lạm dụng). Không đổi format message nào của v1.1.
+
+- Mục 2: thêm `E_LIMIT`; `E_RATE_LIMIT` dùng thêm cho các giới hạn mới.
+- Mục 4: giới hạn tạo tài khoản theo IP, khóa đăng nhập khi sai mật khẩu nhiều lần.
+- Mục 5: tối đa 3 phòng chưa kết thúc mỗi người; sang phòng khác thì hủy auto-bid ở phòng cũ.
+- Mục 5: thêm `CLOSE_ROOM` / `OK_ROOM_CLOSED`: chủ phòng kết thúc phòng bất cứ lúc nào.
+- Mục 7: `seconds_left` làm tròn xuống; hẹn giờ theo đồng hồ đơn điệu; gia hạn đủ 30000 ms,
+  không giới hạn số lần (chủ phòng dừng bằng `CLOSE_ROOM`).
+- Mục 7: lượt trả giá xét theo mốc tới server, ân hạn `BID_GRACE_MS` = 1000 ms sau deadline;
+  server đọc socket trước, chạy hẹn giờ sau.
+- Mục 10.3: huy hiệu ping xanh/vàng/đỏ; bỏ cảnh báo "trả giá có thể trễ"; sau `E_BID_TOO_LOW`
+  client hiện giá mới và đồng hồ ngay.
+- Mục 8: `EVENT_RING` 1024; gửi lại theo lô 32 event.
+- Mục 10.2: luật hòa trần (người đang dẫn luôn thắng khi `y ≤ x`), hủy auto-bid khi sang phòng khác.
+- Mục 11: khóa thư mục dữ liệu, giới hạn dồn request và số kết nối mỗi IP.
 
 ### v1.2 — 19/12/2026
 

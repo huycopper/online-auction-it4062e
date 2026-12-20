@@ -14,6 +14,8 @@ TCP thô.
 Lý do chia như vậy và ranh giới giữa các phần: [`docs/PHAN_CONG.md`](docs/PHAN_CONG.md).
 Kế hoạch và đặc tả việc làm sau Checkpoint 1 (chat, auto-bid, làm mới thời gian, cảnh báo mạng trễ):
 [`docs/KE_HOACH_V1.2.md`](docs/KE_HOACH_V1.2.md). Kịch bản demo: [`docs/DEMO_V1.2.md`](docs/DEMO_V1.2.md).
+Bản sửa lỗi v1.2.1 (đồng hồ làm tròn xuống và chạy theo `CLOCK_MONOTONIC`, chủ phòng kết thúc phòng bằng
+`CLOSE_ROOM`, luật hòa trần auto-bid, khóa thư mục dữ liệu, chống lạm dụng): `docs/PROTOCOL.md` mục 15.
 
 ---
 
@@ -21,7 +23,7 @@ Kế hoạch và đặc tả việc làm sau Checkpoint 1 (chat, auto-bid, làm 
 
 | Tài liệu                                   | Nội dung                                                | Ai đọc kỹ phần nào                                                |
 | ------------------------------------------ | ------------------------------------------------------- | ----------------------------------------------------------------- |
-| [`docs/PROTOCOL.md`](docs/PROTOCOL.md)     | Giao thức OAP v1.2: mọi message, mã lỗi, luật đấu giá | Minh: mục 1–4, 9 · Huy: mục 5, 7, 8, 11 · Hòa: mục 2, 5, 6, 8, 11 · **Cả nhóm: mục 0** |
+| [`docs/PROTOCOL.md`](docs/PROTOCOL.md)     | Giao thức OAP v1.2.1: mọi message, mã lỗi, luật đấu giá | Minh: mục 1–4, 9 · Huy: mục 5, 7, 8, 11 · Hòa: mục 2, 5, 6, 8, 11 · **Cả nhóm: mục 0** |
 | [`docs/DATA_MODEL.md`](docs/DATA_MODEL.md) | Struct, file lưu trữ, mật khẩu, log, bất biến           | Minh: mục 1–3, 7–8 · Huy: mục 2, 4–6, 9 · Hòa: mục 10            |
 | [`docs/KIEN_THUC_NEN.md`](docs/KIEN_THUC_NEN.md) | Giải thích nghiệp vụ đấu giá, socket TCP, framing, giao thức, `select()`, hai luồng ở client | Cả nhóm, đọc trước khi đọc hai tài liệu trên |
 | [`docs/KIEN_TRUC.md`](docs/KIEN_TRUC.md) | Sơ đồ kiến trúc, đường đi của một lượt BID, khối nào của ai | Cả nhóm |
@@ -88,6 +90,7 @@ trước, để hai người không sửa cùng một file một lúc.
 | ------------------------ | ------------------------------------------------------ | ----------------- |
 | `server/include/model.h` | struct và hằng số theo `DATA_MODEL.md`                 | Minh (Huy review) |
 | `server/src/main.c`      | đọc tham số, khởi động, tắt server                     | Minh              |
+| `server/src/clock.c`     | v1.2.1: `clock_ms()`, đồng hồ đơn điệu cho mọi hẹn giờ | Minh              |
 | `server/src/net.c`       | vòng `select()`, accept, recv/send buffer, broadcast   | Minh              |
 | `server/src/proto.c`     | cắt dòng, tách field, escape, ghép message             | Minh              |
 | `server/src/dispatch.c`  | bảng lệnh → hàm xử lý, kiểm tra lỗi chung              | Minh              |

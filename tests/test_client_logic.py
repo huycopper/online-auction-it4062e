@@ -63,33 +63,17 @@ class MonitorTest(unittest.TestCase):
         self.mon.on_rtt(2.5)
         self.assertEqual(self.calls, [("rtt", "error", False)])
 
-    def test_late_warning_once_per_item(self) -> None:
-        self.mon.on_tick(5, True, 0.8)
-        self.assertEqual(self.keys(), ["late"])
-        self.assertEqual(self.calls[0][1], "error")
-        self.mon.on_tick(4, True, 0.8)
-        self.assertEqual(len(self.calls), 1)
-        self.mon.on_new_item()
-        self.mon.on_tick(5, True, 0.8)
-        self.assertEqual(len(self.calls), 2)
+    def test_no_late_bid_warning_any_more(self) -> None:
+        # v1.2.1: server có 1 giây ân hạn, client bỏ cảnh báo "trả giá sớm"
+        self.assertFalse(hasattr(self.mon, "on_tick"))
 
-    def test_late_not_for_fast_link_or_when_cannot_bid(self) -> None:
-        self.mon.on_tick(5, True, 0.05)                   # mạng tốt: không báo
-        self.mon.on_tick(5, False, 2.0)                   # chủ phòng không trả giá được
-        self.mon.on_tick(None, True, 2.0)                 # không có món
-        self.mon.on_tick(0, True, 2.0)                    # hết giờ rồi
-        self.mon.on_tick(100, True, 2.0)                  # còn lâu
-        self.assertEqual(self.calls, [])
-
-    def test_late_rearms_after_extension(self) -> None:
-        self.mon.on_tick(5, True, 0.8)
-        self.mon.on_tick(40, True, 0.8)                   # bị gia hạn lên cao
-        self.mon.on_tick(5, True, 0.8)
-        self.assertEqual(self.keys(), ["late", "late"])
-
-    def test_late_by_half_rtt_rule(self) -> None:
-        self.mon.on_tick(2.4, True, 4.0)                  # 2.4 < 4.0/2 + 0.5
-        self.assertEqual(self.keys(), ["late"])
+    def test_ping_badge_levels(self) -> None:
+        from auction_client.models import ping_level
+        self.assertEqual(ping_level(0.05)[0], "good")
+        self.assertEqual(ping_level(0.299)[0], "good")
+        self.assertEqual(ping_level(0.3)[0], "fair")
+        self.assertEqual(ping_level(0.999)[0], "fair")
+        self.assertEqual(ping_level(1.0)[0], "poor")
 
     def test_stall_cooldown(self) -> None:
         self.mon.on_stalled(3.2)

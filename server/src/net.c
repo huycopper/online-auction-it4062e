@@ -13,6 +13,7 @@
 
 #include "auction.h"
 #include "auth.h"
+#include "clock.h"
 #include "dispatch.h"
 #include "event.h"
 #include "log.h"
@@ -135,7 +136,7 @@ void net_close_after_flush(int ci)
         return;
     auth_session_end(ci);               /* rời phòng ngay để thành viên trong phòng luôn đúng */
     c->closing = 1;
-    c->close_at = time(NULL) + CLOSE_FLUSH_TIMEOUT;
+    c->close_at = clock_ms() + (msec_t)CLOSE_FLUSH_TIMEOUT * 1000;
 }
 
 /* Đóng thật những client đã bị net_kill(). Dọn phiên có thể làm client khác bị kill, nên lặp lại. */
@@ -164,7 +165,7 @@ static void reap(void)
     }
 }
 
-static void accept_one(time_t now)
+static void accept_one(msec_t now)
 {
     struct sockaddr_in addr;
     socklen_t len = sizeof addr;
@@ -188,6 +189,24 @@ static void accept_one(time_t now)
         close(fd);
         return;
     }
+    {
+        char ip[INET6_ADDRSTRLEN];
+        int k, same = 0;
+
+        inet_ntop(AF_INET, &addr.sin_addr, ip, sizeof ip);
+        for (k = 0; k < MAX_CLIENTS; k++)
+            if (clients[k].fd >= 0 && strcmp(clients[k].ip, ip) == 0)
+                same++;
+        if (same >= MAX_CONN_PER_IP) {      /* v1.2.1: một máy không chiếm hết chỗ */
+            static const char many[] = "ERR|E_RATE_LIMIT|Too many connections from this address\n";
+
+            log_warn("%s refused: %d connections already", ip, same);
+            if (send(fd, many, sizeof many - 1, MSG_NOSIGNAL) < 0)
+                log_warn("server could not tell refused client: %s", strerror(errno));
+            close(fd);
+            return;
+        }
+    }
     set_nonblocking(fd);
 
     c = &clients[i];
@@ -196,11 +215,13 @@ static void accept_one(time_t now)
     inet_ntop(AF_INET, &addr.sin_addr, c->ip, sizeof c->ip);
     c->port = ntohs(addr.sin_port);
     c->last_rx = now;
+    c->req_tokens = REQ_BURST;
+    c->req_refill_at = now;
     log_info("fd=%d %s:%d connected", fd, c->ip, c->port);
 }
 
 /* recv() rồi cắt dòng theo '\n' (PROTOCOL.md mục 1) */
-static void read_client(int ci, time_t now)
+static void read_client(int ci, msec_t now)
 {
     client_t *c = &clients[ci];
     ssize_t n = recv(c->fd, c->in + c->in_len, sizeof c->in - c->in_len, 0);
@@ -267,7 +288,7 @@ static void flush_client(int ci)
 }
 
 /* Im lặng quá lâu, hoặc đang đóng và đã gửi hết */
-static void housekeeping(time_t now)
+static void housekeeping(msec_t now)
 {
     int i;
 
@@ -279,49 +300,41 @@ static void housekeeping(time_t now)
         if (c->closing) {
             if (c->out_len == 0 || now >= c->close_at)
                 net_kill(i, "closed by server");
-        } else if (!relaxed && now - c->last_rx >= IDLE_TIMEOUT) {
+        } else if (!relaxed && now - c->last_rx >= (msec_t)IDLE_TIMEOUT * 1000) {
             net_kill(i, "idle timeout");
         }
     }
 }
 
-static double now_real(void)
-{
-    struct timespec ts;
-
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
-}
 
 /* Timeout của select() = mốc gần nhất: deadline đấu giá, gửi lại, im lặng, đóng */
 static struct timeval next_timeout(void)
 {
-    double now = now_real(), next = now + 60, wait;
-    time_t t;
+    msec_t now = clock_ms(), next = now + 60000, wait, t;
     struct timeval tv;
     int i;
 
     t = auction_next_wakeup();
-    if (t && (double)t < next)
-        next = (double)t;
+    if (t && t < next)
+        next = t;
     t = event_next_retry();
-    if (t && (double)t < next)
-        next = (double)t;
+    if (t && t < next)
+        next = t;
     for (i = 0; i < MAX_CLIENTS; i++) {
         const client_t *c = &clients[i];
 
         if (c->fd < 0)
             continue;
-        if (c->closing && (double)c->close_at < next)
-            next = (double)c->close_at;
-        else if (!c->closing && !relaxed && (double)(c->last_rx + IDLE_TIMEOUT) < next)
-            next = (double)(c->last_rx + IDLE_TIMEOUT);
+        if (c->closing && c->close_at < next)
+            next = c->close_at;
+        else if (!c->closing && !relaxed && c->last_rx + (msec_t)IDLE_TIMEOUT * 1000 < next)
+            next = c->last_rx + (msec_t)IDLE_TIMEOUT * 1000;
     }
-    wait = next - now + 0.001;          /* thức dậy ngay sau mốc, không phải ngay trước */
+    wait = next - now + 1;              /* thức dậy ngay sau mốc, không phải ngay trước */
     if (wait < 0)
         wait = 0;
-    tv.tv_sec = (time_t)wait;
-    tv.tv_usec = (suseconds_t)((wait - (double)tv.tv_sec) * 1e6);
+    tv.tv_sec = (time_t)(wait / 1000);
+    tv.tv_usec = (suseconds_t)((wait % 1000) * 1000);
     return tv;
 }
 
@@ -331,12 +344,7 @@ void net_run(volatile sig_atomic_t *stop)
         fd_set rset, wset;
         int maxfd = listen_fd, i, n;
         struct timeval tv;
-        time_t now = time(NULL);
-
-        auction_tick(now);
-        event_tick(now);
-        housekeeping(now);
-        reap();
+        msec_t now, entered, stamp;
 
         FD_ZERO(&rset);
         FD_ZERO(&wset);
@@ -355,6 +363,7 @@ void net_run(volatile sig_atomic_t *stop)
         }
 
         tv = next_timeout();
+        entered = clock_ms();
         n = select(maxfd + 1, &rset, &wset, NULL, &tv);
         if (n < 0) {
             if (errno == EINTR)
@@ -363,24 +372,43 @@ void net_run(volatile sig_atomic_t *stop)
             break;
         }
 
-        now = time(NULL);
-        if (FD_ISSET(listen_fd, &rset))
-            accept_one(now);
-        for (i = 0; i < MAX_CLIENTS; i++) {
-            client_t *c = &clients[i];
+        now = clock_ms();
+        /*
+         * v1.2.1, mốc tới của request: select() trả về gần như ngay (<= 2 ms) nghĩa là dữ liệu
+         * đã nằm chờ trong lúc server bận vòng trước, nên lấy lúc gọi select(). Ngược lại select()
+         * đã ngủ và thức dậy vì dữ liệu vừa tới, lấy lúc thức dậy. Mọi kết nối đọc trong vòng
+         * này dùng chung một mốc, nên người được đọc sau không bị thiệt.
+         */
+        stamp = now - entered <= 2 ? entered : now;
+        if (n > 0) {
+            if (FD_ISSET(listen_fd, &rset))
+                accept_one(now);
+            for (i = 0; i < MAX_CLIENTS; i++) {
+                client_t *c = &clients[i];
 
-            if (c->fd >= 0 && !c->kill && !c->closing && FD_ISSET(c->fd, &rset))
-                read_client(i, now);
-            if (c->fd >= 0 && !c->kill && c->out_len > 0 && FD_ISSET(c->fd, &wset))
-                flush_client(i);
+                if (c->fd >= 0 && !c->kill && !c->closing && FD_ISSET(c->fd, &rset))
+                    read_client(i, stamp);
+                if (c->fd >= 0 && !c->kill && c->out_len > 0 && FD_ISSET(c->fd, &wset))
+                    flush_client(i);
+            }
         }
+        /* v1.2.1: chốt món SAU khi đã đọc hết lượt giá đang chờ, không phải trước */
+        now = clock_ms();
+        auction_tick(now);
+        event_tick(now);
+        housekeeping(now);
         reap();
     }
 }
 
+msec_t net_arrival_ms(int ci)
+{
+    return clients[ci].last_rx;
+}
+
 void net_shutdown(void)
 {
-    double until = now_real() + CLOSE_FLUSH_TIMEOUT;
+    msec_t until = clock_ms() + (msec_t)CLOSE_FLUSH_TIMEOUT * 1000;
     int i, pending = 1;
 
     for (i = 0; i < MAX_CLIENTS; i++) {
@@ -395,7 +423,7 @@ void net_shutdown(void)
         c->closing = 1;
     }
     /* Cho send buffer thêm tối đa CLOSE_FLUSH_TIMEOUT giây để gửi hết */
-    while (pending && now_real() < until) {
+    while (pending && clock_ms() < until) {
         fd_set wset;
         struct timeval tv = {0, 100000};
         int maxfd = -1;
