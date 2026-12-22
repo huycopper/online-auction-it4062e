@@ -27,6 +27,7 @@ class MainWindow(QMainWindow):
         self._password = ""                  # chỉ giữ trong RAM để tự đăng nhập lại khi mất kết nối
         self.room: RoomInfo | None = None
         self._callbacks: dict[int, Callback] = {}
+        self.last_sample: float | None = None
 
         self.login_page = LoginPage(self)
         self.lobby_page = LobbyPage(self)
@@ -78,6 +79,7 @@ class MainWindow(QMainWindow):
             self._callbacks[req_id] = callback
 
     def _on_response(self, req_id: int, lines: list[list[str]]) -> None:
+        self.last_sample = self.net.samples.pop(req_id, None)   # RTT thật của request này, đo ở luồng mạng
         callback = self._callbacks.pop(req_id, None)
         if callback is not None:
             callback(lines)

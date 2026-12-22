@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import (QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
                                QWidget)
 
+from . import theme
 from .models import error_text
 
 if TYPE_CHECKING:
@@ -22,7 +23,8 @@ class LoginPage(QWidget):
         title = QLabel("Đấu giá trực tuyến")
         title.setStyleSheet("font-size: 26px; font-weight: 600;")
         subtitle = QLabel("Đăng nhập để xem phòng và tham gia đấu giá")
-        subtitle.setStyleSheet("color: #5b6675;")
+        self.subtitle = subtitle
+        self._apply_theme()
 
         self.username = QLineEdit()
         self.username.setPlaceholderText("3–31 ký tự: chữ, số, dấu _")
@@ -63,12 +65,21 @@ class LoginPage(QWidget):
         outer.addWidget(box, 0, Qt.AlignmentFlag.AlignHCenter)
         outer.addStretch(2)
 
+    def _apply_theme(self) -> None:
+        self.subtitle.setStyleSheet(f"color: {theme.muted()};")
+
+    def changeEvent(self, event) -> None:      # noqa: N802 (tên hàm của Qt)
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange and hasattr(self, "subtitle"):
+            self._apply_theme()
+
     def reset(self) -> None:
         self.password.clear()
         self.message.clear()
 
     def show_message(self, text: str, ok: bool = False) -> None:
-        self.message.setStyleSheet("color: #0f766e;" if ok else "color: #b42318;")
+        self._msg_ok = ok
+        self.message.setStyleSheet(f"color: {theme.good() if ok else theme.bad()};")
         self.message.setText(text)
 
     def _fields(self) -> tuple[str, str] | None:

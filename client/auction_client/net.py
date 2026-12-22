@@ -20,6 +20,7 @@ from PySide6.QtCore import QThread, Signal
 
 from . import protocol
 
+IDLE_POLL = 0.02         # giây: luồng mạng thức dậy mỗi 20 ms để nhận request mới từ GUI
 PING_INTERVAL = 10       # giây, khi ở sảnh
 PING_IN_ROOM = 5         # giây, khi đang ở trong phòng: RTT mới thì cảnh báo mạng trễ mới đúng
 RESPONSE_TIMEOUT = 10    # không có response trong ngần này thì coi kết nối đã chết
@@ -48,6 +49,7 @@ class NetThread(QThread):
         self.room_id = 0
         self.last_seq = 0
         self.rtt = 0.0
+        self.samples: dict[int, float] = {}   # req_id -> RTT đo ở luồng mạng (từ lúc gửi tới lúc có response)
         # Chỉ để demo (--fake-delay-ms): mỗi request bị giữ lại ngần này giây trước khi gửi, giả
         # làm đường truyền chậm. ACK không bị làm chậm. v1.2.1: không sleep() nữa; request được hẹn
         # giờ gửi, trong lúc chờ luồng mạng vẫn đọc event và gửi ACK như thường.
@@ -81,7 +83,7 @@ class NetThread(QThread):
                 self.disconnected.emit(f"Không kết nối được tới {self.host}:{self.port} ({e.strerror or e})")
                 self._stopping.wait(RECONNECT_DELAY)
                 continue
-            sock.settimeout(0.2)
+            sock.settimeout(IDLE_POLL)
             self._sock = sock               # chỉ để test cắt kết nối giả lập rớt mạng
             self.connected.emit()
             reason = self._serve(sock)
@@ -155,9 +157,9 @@ class NetThread(QThread):
                     if time.monotonic() >= send_at:
                         send(delayed)
                         delayed = None
-                        sock.settimeout(0.2)
+                        sock.settimeout(IDLE_POLL)
                     else:
-                        sock.settimeout(max(0.005, min(0.2, send_at - time.monotonic())))
+                        sock.settimeout(max(0.005, min(IDLE_POLL, send_at - time.monotonic())))
                 try:
                     chunk = sock.recv(65536)
                 except socket.timeout:
@@ -193,6 +195,8 @@ class NetThread(QThread):
         sample = time.monotonic() - sent
         self.rtt = sample if self.rtt == 0 else 0.7 * self.rtt + 0.3 * sample
         self.rtt_changed.emit(self.rtt)
+        if req_id:
+            self.samples[req_id] = sample
         f = lines[0]
         if f[0] == "OK_LOGIN":
             self.epoch = f[2]

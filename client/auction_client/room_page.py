@@ -4,17 +4,19 @@
 from __future__ import annotations
 
 import html
+import math
 import time
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtWidgets import (QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QMessageBox, QPushButton, QSpinBox, QSplitter,
                                QTextBrowser, QVBoxLayout, QWidget)
 
+from . import theme
 from .lobby_page import STATUS_VI
 from .models import (MAX_CHAT_BYTES, MIN_INCREMENT, ItemOnFloor, RoomInfo, deadline_from, error_text,
-                     money)
+                     money, ping_level)
 from .widgets import fill_table, make_table, row_data, table_dialog
 
 if TYPE_CHECKING:
@@ -22,6 +24,9 @@ if TYPE_CHECKING:
 
 REFRESH_TEXT = "⟳ Làm mới thời gian"
 CLOCK_STYLE = "font-size: 34px; font-weight: 700; color: {color};"
+LAG_NOTICE_WINDOW = 30          # giây cuối của món đang đấu thì hiện toast ước lượng độ trễ
+LAG_NOTICE_KEY = "bidlag"
+PRICE_STYLE = "font-size: 22px; font-weight: 700; color: {color};"
 
 
 def digits(text: str) -> int | None:
@@ -42,13 +47,13 @@ class RoomPage(QWidget):
         self._last_manual = 0                 # giá của lượt trả tay gần nhất, để phân biệt với auto-bid
         self._time_pending = False            # đang chờ OK_TIME_LEFT của nút Làm mới
         self._sync_pending = False            # v1.2.1: đang chờ OK_TIME_LEFT tự hỏi (_sync_time)
+        self._lag_notice_shown = False        # toast "mạng trong 30 giây cuối" đang hiện
         self._fill_min = False                # v1.2.1: điền giá tối thiểu khi OK_TIME_LEFT về
 
         # ---- đầu trang
         self.title = QLabel()
         self.title.setStyleSheet("font-size: 20px; font-weight: 600;")
         self.info = QLabel()
-        self.info.setStyleSheet("color: #5b6675;")
         result_btn = QPushButton("Kết quả phòng")
         result_btn.clicked.connect(self._room_result)
         self.close_btn = QPushButton("Kết thúc phòng")    # v1.2.1: chỉ chủ phòng thấy
@@ -72,17 +77,14 @@ class RoomPage(QWidget):
         self.item_desc = QLabel()
         self.item_desc.setWordWrap(True)
         self.price = QLabel()
-        self.price.setStyleSheet("font-size: 22px; font-weight: 700; color: #b45309;")
         self.leader = QLabel()
         self.start_price = QLabel()
         self.buynow_price = QLabel()
         self.countdown = QLabel()
-        self.countdown.setStyleSheet(CLOCK_STYLE.format(color="#1b2430"))
         self.refresh_btn = QPushButton(REFRESH_TEXT)
         self.refresh_btn.setToolTip("Hỏi server số giây còn lại (F5)")
         self.refresh_btn.clicked.connect(self.refresh_time)
         self.server_time = QLabel()
-        self.server_time.setStyleSheet("color: #5b6675;")
         self.server_time.setWordWrap(True)
         clock_box = QVBoxLayout()
         clock_row = QHBoxLayout()
@@ -116,7 +118,6 @@ class RoomPage(QWidget):
         bid_row.addWidget(self.bid_btn)
         bid_row.addWidget(self.buy_btn)
         self.hint = QLabel()
-        self.hint.setStyleSheet("color: #5b6675;")
 
         # ---- auto-bid
         self.auto_input = QLineEdit()
@@ -170,7 +171,6 @@ class RoomPage(QWidget):
         self.chat_input.returnPressed.connect(self._send_chat)
         self.chat_input.textChanged.connect(self._chat_counter)
         self.chat_count = QLabel()
-        self.chat_count.setStyleSheet("color: #b45309;")
         send_btn = QPushButton("Gửi")
         send_btn.clicked.connect(self._send_chat)
         chat_row = QHBoxLayout()
@@ -237,6 +237,7 @@ class RoomPage(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(200)
+        self._apply_theme()
 
     # ---- vào phòng
     def enter(self, room: RoomInfo) -> None:
@@ -375,7 +376,8 @@ class RoomPage(QWidget):
             item = self.item
             if f[0] != "OK_TIME_LEFT" or item is None or item.item_id != int(f[2]) or item_id != item.item_id:
                 return
-            rtt = max(0.0, time.monotonic() - t0 - self._fake_delay())
+            sample = self.win.last_sample
+            rtt = max(0.0, (sample if sample is not None else time.monotonic() - t0) - self._fake_delay())
             item.deadline = time.monotonic() - rtt / 2 + int(f[4]) / 1000
             item.current_price = int(f[5])
             item.leader = None if f[6] == "-" else f[6]
@@ -431,16 +433,59 @@ class RoomPage(QWidget):
     def _tick(self) -> None:
         """Đồng hồ đếm ngược theo time.monotonic(), đã bù nửa RTT (DATA_MODEL.md mục 10)."""
         item = self.item
+        self._update_lag_notice(item)
         if item is None:
             return
         left = item.seconds_left()
         if left <= 0:
             self.countdown.setText("Đang chốt…")       # server mới là bên quyết định
-            self.countdown.setStyleSheet(CLOCK_STYLE.format(color="#5b6675"))
+            self.countdown.setStyleSheet(CLOCK_STYLE.format(color=theme.muted()))
         else:
-            color = "#b42318" if left <= 30 else "#1b2430"
+            color = theme.bad() if left <= 30 else theme.text()
             self.countdown.setText(f"{item.shown_seconds()} giây")
             self.countdown.setStyleSheet(CLOCK_STYLE.format(color=color))
+
+    # ---- thông báo mạng trong 30 giây cuối (góc trên phải)
+    def _update_lag_notice(self, item: ItemOnFloor | None) -> None:
+        """Trong 30 giây cuối của món đang đấu, hiện toast: mạng đang tốt hay trễ, và ước lượng thời
+        gian một lệnh trả giá đi tới server rồi nhận lại kết quả (đúng một RTT, gồm cả độ trễ giả
+        lập của --fake-delay-ms vì lệnh thật sự bị trễ ngần đó). Hết 30 giây, rời phòng hoặc
+        món kết thúc thì toast tự tắt. Chủ phòng không trả giá nên không cần."""
+        left = item.seconds_left() if item is not None else 0.0
+        active = (item is not None and 0 < left <= LAG_NOTICE_WINDOW and self.rtt > 0
+                  and self.win.room is not None and not self._is_owner()
+                  and self.win.stack.currentWidget() is self)
+        if not active:
+            if self._lag_notice_shown:
+                self._lag_notice_shown = False
+                self.win.toasts.hide_toast(LAG_NOTICE_KEY)
+            return
+        level, _ = ping_level(self.rtt)
+        title = {"good": "Mạng tốt", "fair": "Mạng hơi trễ", "poor": "Mạng đang trễ"}[level]
+        ms = self.rtt * 1000
+        text = (f"Còn {item.shown_seconds()} giây. Một lệnh trả giá cần khoảng {ms:.0f} ms để "
+                f"tới server và nhận lại kết quả.")
+        if level != "good":
+            text += f" Hãy trả giá sớm hơn ít nhất {math.ceil(self.rtt + 0.5)} giây so với giờ chốt."
+        self._lag_notice_shown = True
+        self.win.toasts.show_toast(LAG_NOTICE_KEY, {"good": "ok", "fair": "warn", "poor": "error"}[level],
+                                   title, text, sticky=True)
+
+    # ---- giao diện sáng/tối
+    def _apply_theme(self) -> None:
+        for label in (self.info, self.server_time, self.hint):
+            label.setStyleSheet(f"color: {theme.muted()};")
+        self.chat_count.setStyleSheet(f"color: {theme.accent()};")
+        self.price.setStyleSheet(PRICE_STYLE.format(color=theme.accent()))
+        self.countdown.setStyleSheet(CLOCK_STYLE.format(color=theme.text()))
+        self._refresh_auto()
+        if self.item is not None:
+            self._tick()
+
+    def changeEvent(self, event) -> None:      # noqa: N802 (tên hàm của Qt)
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange and hasattr(self, "chat_count"):
+            self._apply_theme()
 
     # ---- làm mới thời gian (TIME_LEFT)
     def refresh_time(self) -> None:
@@ -462,7 +507,8 @@ class RoomPage(QWidget):
                 self.note(f"Không làm mới được thời gian: {error_text(f)}")
                 self._refresh_view()
                 return
-            rtt = time.monotonic() - t0
+            sample = self.win.last_sample          # RTT đo ở luồng mạng, không tính thời gian chờ trong hàng đợi
+            rtt = sample if sample is not None else time.monotonic() - t0
             link_rtt = max(0.0, rtt - self._fake_delay())
             current = self.item
             server_left = int(f[4]) / 1000
@@ -476,7 +522,7 @@ class RoomPage(QWidget):
             current.current_price = int(f[5])
             current.leader = None if f[6] == "-" else f[6]
             text = (f"Server: còn {int(f[3])} giây (lúc {time.strftime('%H:%M:%S')}, "
-                    f"ping {rtt * 1000:.0f} ms)")
+                    f"ping {(self.rtt or rtt) * 1000:.0f} ms)")      # cùng số với huy hiệu Ping ở góc
             if abs(local_before - server_left) >= 0.5:
                 text += f" · đồng hồ máy bạn lệch {abs(local_before - server_left):.1f} giây, đã chỉnh"
                 self.note(f"Làm mới thời gian: server còn {int(f[3])} giây, "
@@ -553,10 +599,10 @@ class RoomPage(QWidget):
         self.auto_btn.setText("Cập nhật trần" if self.auto_max is not None else "Bật tự động")
         self.auto_input.setToolTip("Chủ phòng không được trả giá" if self._is_owner() else "")
         if self.auto_max is not None:
-            self.auto_label.setStyleSheet("color: #0f766e;")
+            self.auto_label.setStyleSheet(f"color: {theme.good()};")
             self.auto_label.setText(f"Đang bật: tự động trả hộ tới tối đa {money(self.auto_max)}.")
         elif self._auto_stopped:
-            self.auto_label.setStyleSheet("color: #b42318;")
+            self.auto_label.setStyleSheet(f"color: {theme.bad()};")
             self.auto_label.setText("Auto-bid đã dừng: giá đã vượt trần của bạn.")
         else:
             self.auto_label.clear()
@@ -617,15 +663,15 @@ class RoomPage(QWidget):
         owner = self.room is not None and user == self.room.owner
         when = time.strftime("%H:%M", time.localtime(ts))
         name = html.escape(user) + (" (chủ phòng)" if owner else "")
-        color = "#0b5ed7" if mine else "#1b2430"
-        body_color = "#8a94a3" if history else "#1b2430"
+        color = theme.mine() if mine else theme.text()
+        body_color = theme.faint() if history else theme.text()
         body = html.escape(text).replace("\n", "<br>")       # bắt buộc escape: chống chèn HTML
-        self.chat.append(f'<span style="color:#8a94a3">{when}</span> '
+        self.chat.append(f'<span style="color:{theme.faint()}">{when}</span> '
                          f'<b style="color:{color}">{name}</b>: '
                          f'<span style="color:{body_color}">{body}</span>')
 
     def _chat_system(self, text: str) -> None:
-        self.chat.append(f'<i style="color:#b45309">{html.escape(text)}</i>')
+        self.chat.append(f'<i style="color:{theme.accent()}">{html.escape(text)}</i>')
 
     def _chat_counter(self, text: str) -> None:
         n = len(text.encode("utf-8"))
